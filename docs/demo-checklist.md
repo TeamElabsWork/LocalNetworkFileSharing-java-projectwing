@@ -1,6 +1,24 @@
 # Demo checklist
 
 Fill in / refine in the "Demo checklist" issue. Rehearse twice before the expo.
+## 1. Pre-Demo Preparation
+
+- [ ] Ensure Java 21 is installed.
+- [ ] Ensure the application builds successfully.
+- [ ] Run make check.
+- [ ] Prepare two laptops.
+- [ ] Connect both devices to the same Wi-Fi.
+- [ ] Check firewall permissions.
+- [ ] Start the application on both devices.
+- [ ] Verify device discovery.
+
+## 2. Demo Files
+
+- [ ] Prepare a small text file.
+- [ ] Prepare a PDF document.
+- [ ] Prepare an image.
+- [ ] Prepare a large test file.
+- [ ] Verify file integrity using SHA-256.
 
 ## Before the demo
 - [ ] Two devices on the same hotspot/Wi-Fi (client isolation OFF)
@@ -18,6 +36,33 @@ Fill in / refine in the "Demo checklist" issue. Rehearse twice before the expo.
 6. [ ] Show SHA-256 verification success
 7. [ ] Cancel a transfer mid-way: both sides show CANCELLED, no `.part` file left
 8. [ ] (Stretch) interrupt and resume a transfer
+
+
+## 3. Live Demonstration
+
+- [ ] Launch the application.
+- [ ] Discover the receiving device.
+- [ ] Select the receiving device.
+- [ ] Select a file.
+- [ ] Send the transfer request.
+- [ ] Accept the request on the receiver.
+- [ ] Monitor transfer progress.
+- [ ] Verify the received file.
+- [ ] Demonstrate error handling.
+
+## 4. Backup Plan
+
+- [ ] Keep CLI mode ready.
+- [ ] Prepare manual peer connection.
+- [ ] Keep screenshots of the application.
+- [ ] Keep sample files available locally.
+
+## 5. Post-Demo Verification
+
+- [ ] Confirm received files.
+- [ ] Check file integrity.
+- [ ] Record any errors.
+- [ ] Document performance observations.
 
 ## Fallbacks
 - Discovery blocked -> use "Add peer manually" with the IP address
