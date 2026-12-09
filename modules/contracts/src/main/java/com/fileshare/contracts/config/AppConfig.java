@@ -66,7 +66,9 @@ public record AppConfig(
         if (discoveryIntervalMs >= peerTimeoutMs) {
             throw new IllegalArgumentException("discoveryIntervalMs must be less than peerTimeoutMs");
         }
-        Objects.requireNonNull(downloadDir, "downloadDir must not be null");
+        if (downloadDir == null) {
+            throw new IllegalArgumentException("downloadDir must not be null");
+        }
         if (maxFileSizeBytes < 0) {
             throw new IllegalArgumentException("maxFileSizeBytes must be zero or positive");
         }
