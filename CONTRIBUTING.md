@@ -38,7 +38,7 @@ Other labels: `priority:mvp` (needed for the MVP), `priority:stretch` (only afte
 ## 2. Development Setup
 
 ### Prerequisites
-* JDK 21
+* JDK 25
 * Maven 3.9+
 * Git
 
