@@ -1,22 +1,82 @@
 package com.fileshare.discovery;
 
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
-/**
- * Chooses usable network interfaces/addresses (skip loopback, down and virtual interfaces).
- * STUB - see the NetworkUtils issue.
- */
 public final class NetworkUtils {
+    private static final InetAddress LIMITED_BROADCAST = address("255.255.255.255");
+
     private NetworkUtils() {}
 
-    /** Local IPv4 addresses of interfaces that are up and not loopback. */
     public static List<InetAddress> localIpv4Addresses() {
-        throw new UnsupportedOperationException("TODO: NetworkUtils.localIpv4Addresses");
+        Set<InetAddress> addresses = new LinkedHashSet<>();
+        for (NetworkInterface networkInterface : interfaces()) {
+            try {
+                if (!networkInterface.isUp() || networkInterface.isLoopback() || networkInterface.isVirtual()) {
+                    continue;
+                }
+                Enumeration<InetAddress> candidates = networkInterface.getInetAddresses();
+                while (candidates.hasMoreElements()) {
+                    InetAddress candidate = candidates.nextElement();
+                    if (candidate instanceof Inet4Address && !candidate.isLoopbackAddress()) {
+                        addresses.add(candidate);
+                    }
+                }
+            } catch (SocketException ignored) {
+            }
+        }
+        return List.copyOf(addresses);
     }
 
-    /** Broadcast addresses of all usable interfaces (plus 255.255.255.255 as fallback). */
     public static List<InetAddress> broadcastAddresses() {
-        throw new UnsupportedOperationException("TODO: NetworkUtils.broadcastAddresses");
+        Set<InetAddress> addresses = new LinkedHashSet<>();
+        for (NetworkInterface networkInterface : interfaces()) {
+            try {
+                if (!networkInterface.isUp() || networkInterface.isLoopback() || networkInterface.isVirtual()) {
+                    continue;
+                }
+                for (InterfaceAddress interfaceAddress : networkInterface.getInterfaceAddresses()) {
+                    InetAddress broadcast = interfaceAddress.getBroadcast();
+                    if (broadcast instanceof Inet4Address) {
+                        addresses.add(broadcast);
+                    }
+                }
+            } catch (SocketException ignored) {
+            }
+        }
+        if (addresses.isEmpty()) {
+            addresses.add(LIMITED_BROADCAST);
+        }
+        return List.copyOf(addresses);
+    }
+
+    private static List<NetworkInterface> interfaces() {
+        List<NetworkInterface> result = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> networkInterfaces = NetworkInterface.getNetworkInterfaces();
+            if (networkInterfaces != null) {
+                while (networkInterfaces.hasMoreElements()) {
+                    result.add(networkInterfaces.nextElement());
+                }
+            }
+        } catch (SocketException ignored) {
+        }
+        return result;
+    }
+
+    private static InetAddress address(String value) {
+        try {
+            return InetAddress.getByName(value);
+        } catch (java.net.UnknownHostException exception) {
+            throw new ExceptionInInitializerError(exception);
+        }
     }
 }
