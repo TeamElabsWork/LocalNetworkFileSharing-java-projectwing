@@ -1,6 +1,6 @@
 # Local Network File Sharing
 
-A Java 21 desktop app that lets devices on the same Wi-Fi network or hotspot **discover each other and transfer files
+A Java 25 desktop app that lets devices on the same Wi-Fi network or hotspot **discover each other and transfer files
 directly** - no cloud, no internet. UDP for discovery, TCP for transfer, SHA-256 for integrity, JavaFX for the UI.
 
 Built as a modular Maven monorepo for a team working in parallel without stepping on each other: every module depends
@@ -12,7 +12,7 @@ You replace one mock at a time with the real implementation.
 ## Quickstart & Demos
 
 ### 1. Prerequisites
-- JDK 21
+- JDK 25
 - Maven 3.9+ (`mvn -v`)
 
 ### 2. Setup
