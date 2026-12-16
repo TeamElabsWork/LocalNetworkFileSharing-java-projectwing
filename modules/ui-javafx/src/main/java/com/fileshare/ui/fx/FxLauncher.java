@@ -9,16 +9,28 @@ import javafx.application.Application;
  */
 public final class FxLauncher {
     private static volatile UiServices services;
+    private static volatile Throwable startupError;
 
     private FxLauncher() {}
 
     /** Blocks until the window is closed. */
     public static void launch(UiServices uiServices, String... args) {
         services = uiServices;
+        startupError = null;
         Application.launch(FileShareFxApp.class, args);
+    }
+
+    public static void showStartupError(Throwable error) {
+        services = null;
+        startupError = error;
+        Application.launch(FileShareFxApp.class);
     }
 
     static UiServices services() {
         return services;
+    }
+
+    static Throwable startupError() {
+        return startupError;
     }
 }
