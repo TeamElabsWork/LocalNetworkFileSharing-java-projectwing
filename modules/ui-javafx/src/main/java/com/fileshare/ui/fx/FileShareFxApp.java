@@ -8,6 +8,7 @@ import javafx.stage.Stage;
 
 /** JavaFX entry point. Builds the main window from the {@code UiServices} given to {@link FxLauncher}. */
 public class FileShareFxApp extends Application {
+    private MainController controller;
 
     @Override
     public void start(Stage stage) {
@@ -22,10 +23,21 @@ public class FileShareFxApp extends Application {
             return;
         }
 
-        MainController main = new MainController(FxLauncher.services());
+        controller = new MainController(FxLauncher.services());
         stage.setTitle("Local Network File Sharing");
-        stage.setScene(new Scene(main.createView(), 900, 600));
+        stage.setMinWidth(720);
+        stage.setMinHeight(480);
+        Scene scene = new Scene(controller.createView(), 900, 600);
+        scene.getStylesheets().add(FileShareFxApp.class.getResource("main.css").toExternalForm());
+        stage.setScene(scene);
         stage.show();
+    }
+
+    @Override
+    public void stop() {
+        if (controller != null) {
+            controller.stop();
+        }
     }
 
     private static String startupMessage(Throwable error) {
