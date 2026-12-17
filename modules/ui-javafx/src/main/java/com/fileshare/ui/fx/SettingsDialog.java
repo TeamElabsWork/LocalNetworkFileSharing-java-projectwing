@@ -15,6 +15,8 @@ import javafx.scene.layout.GridPane;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.Window;
 
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 final class SettingsDialog {
@@ -86,9 +88,15 @@ final class SettingsDialog {
             services.settings().save(updated).whenComplete((ignored, failure) -> Platform.runLater(() -> {
                 saveButton.setDisable(false);
                 if (failure != null) {
-                    ErrorFeedback.show(owner, "Could not save settings",
-                            ErrorFeedback.readableMessage(failure, "Check that the download folder is available."),
-                            failure);
+                    Throwable cause = failure;
+                    while ((cause instanceof CompletionException || cause instanceof ExecutionException)
+                            && cause.getCause() != null) {
+                        cause = cause.getCause();
+                    }
+                    String message = cause.getMessage();
+                    setError(directoryError, message == null || message.isBlank()
+                            ? "Could not save settings. Check that the download folder is available."
+                            : message);
                     return;
                 }
                 statusMessage.accept("Settings saved. Restart the app to apply the changes.");
