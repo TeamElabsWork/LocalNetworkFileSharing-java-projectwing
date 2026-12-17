@@ -2,6 +2,7 @@ package com.fileshare.app;
 
 import com.fileshare.contracts.config.AppConfig;
 import com.fileshare.contracts.port.DiscoveryService;
+import com.fileshare.contracts.port.AppSettingsStore;
 import com.fileshare.contracts.port.FileService;
 import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.TaskRunner;
@@ -23,9 +24,11 @@ public final class AppContext implements AutoCloseable {
     private final FileService files;
     private final DiscoveryService discovery;
     private final TransferEngine engine;
+    private final AppSettingsStore settings;
 
     AppContext(AppConfig config, TaskRunner executor, PeerDirectory peers, TransferStore transfers,
-               TransferTransport transport, FileService files, DiscoveryService discovery, TransferEngine engine) {
+               TransferTransport transport, FileService files, DiscoveryService discovery, TransferEngine engine,
+               AppSettingsStore settings) {
         this.config = config;
         this.executor = executor;
         this.peers = peers;
@@ -34,6 +37,7 @@ public final class AppContext implements AutoCloseable {
         this.files = files;
         this.discovery = discovery;
         this.engine = engine;
+        this.settings = settings;
     }
 
     /** Starts discovery and the engine. Call once at startup. */
@@ -51,7 +55,7 @@ public final class AppContext implements AutoCloseable {
     }
 
     public UiServices uiServices() {
-        return new UiServices(config, peers, engine, transfers);
+        return new UiServices(config, peers, engine, transfers, settings);
     }
 
     public AppConfig config() { return config; }

@@ -94,3 +94,8 @@
     -fx-font-size: 12px;
     -fx-text-fill: #52647c;
 }
+
+.validation-error {
+    -fx-font-size: 11px;
+    -fx-text-fill: #b42318;
+}

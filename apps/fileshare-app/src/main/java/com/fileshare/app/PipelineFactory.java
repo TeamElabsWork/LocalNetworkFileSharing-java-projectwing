@@ -59,8 +59,15 @@ public final class PipelineFactory {
         TransferEngineRegistry.reset();
         TransferEngineRegistry.registerDefaults();
 
-        AppConfig config = AppConfig.defaults();
         TaskRunner executor = new TaskExecutor();
+        FileAppSettingsStore settings = new FileAppSettingsStore(FileAppSettingsStore.defaultPath(), executor);
+        AppConfig config;
+        try {
+            config = settings.loadOrDefaults();
+        } catch (RuntimeException exception) {
+            executor.shutdown();
+            throw exception;
+        }
         PeerDirectory peers = new InMemoryPeerDirectory();
         TransferStore transfers = new InMemoryTransferStore();
         BackendContext ctx = new BackendContext(config, executor, peers, transfers, null, null, options);
@@ -72,7 +79,7 @@ public final class PipelineFactory {
         DiscoveryService discovery = DiscoveryRegistry.get(backend(options, "discovery"), ctx);
         TransferEngine engine = TransferEngineRegistry.get(backend(options, "engine"), ctx);
 
-        return new AppContext(config, executor, peers, transfers, transport, files, discovery, engine);
+        return new AppContext(config, executor, peers, transfers, transport, files, discovery, engine, settings);
     }
 
     private static String backend(Properties options, String slot) {

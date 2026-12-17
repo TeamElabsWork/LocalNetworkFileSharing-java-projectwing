@@ -11,6 +11,7 @@ import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.scene.Parent;
+import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.SplitPane;
@@ -34,6 +35,7 @@ public class MainController {
     private final ObservableList<String> peers = FXCollections.observableArrayList();
     private final ObservableList<String> transfers = FXCollections.observableArrayList();
     private final Label status = new Label();
+    private String statusMessage;
     private Timeline refreshTimeline;
 
     public MainController(UiServices services) {
@@ -70,6 +72,9 @@ public class MainController {
         Label address = new Label("IP  " + FxLauncher.localIpAddress());
         Label ports = new Label("UDP  " + services.config().discoveryPort()
                 + "     TCP  " + services.config().tcpPort());
+        Button settingsButton = new Button("Settings");
+        settingsButton.setOnAction(event -> SettingsDialog.show(
+                settingsButton.getScene().getWindow(), services, this::showStatus));
         address.getStyleClass().add("device-detail");
         ports.getStyleClass().add("device-detail");
 
@@ -78,7 +83,7 @@ public class MainController {
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        HBox header = new HBox(20, title, spacer, details);
+        HBox header = new HBox(20, title, settingsButton, spacer, details);
         header.getStyleClass().add("dashboard-header");
         BorderPane.setMargin(header, new Insets(0, 0, 18, 0));
         return header;
@@ -126,7 +131,14 @@ public class MainController {
 
         List<TransferSession> currentTransfers = services.transfers().active();
         transfers.setAll(currentTransfers.stream().map(MainController::transferSummary).toList());
-        status.setText(currentPeers.size() + " devices   ·   " + currentTransfers.size() + " active transfers");
+        status.setText(statusMessage == null
+                ? currentPeers.size() + " devices   ·   " + currentTransfers.size() + " active transfers"
+                : statusMessage);
+    }
+
+    private void showStatus(String message) {
+        statusMessage = message;
+        status.setText(message);
     }
 
     private static String transferSummary(TransferSession transfer) {
