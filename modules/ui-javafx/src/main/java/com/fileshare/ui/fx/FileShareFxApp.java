@@ -3,7 +3,6 @@ package com.fileshare.ui.fx;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Scene;
-import javafx.scene.control.Alert;
 import javafx.stage.Stage;
 
 /** JavaFX entry point. Builds the main window from the {@code UiServices} given to {@link FxLauncher}. */
@@ -14,11 +13,9 @@ public class FileShareFxApp extends Application {
     public void start(Stage stage) {
         Throwable startupError = FxLauncher.startupError();
         if (startupError != null) {
-            Alert alert = new Alert(Alert.AlertType.ERROR);
-            alert.setTitle("Startup failed");
-            alert.setHeaderText("Local Network File Sharing could not start");
-            alert.setContentText(startupMessage(startupError));
-            alert.showAndWait();
+            ErrorFeedback.show(null, "Startup failed", "Local Network File Sharing could not start: "
+                    + ErrorFeedback.readableMessage(startupError, "Please check the application configuration."),
+                    startupError);
             Platform.exit();
             return;
         }
@@ -38,14 +35,5 @@ public class FileShareFxApp extends Application {
         if (controller != null) {
             controller.stop();
         }
-    }
-
-    private static String startupMessage(Throwable error) {
-        Throwable cause = error;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        String message = cause.getMessage();
-        return message == null || message.isBlank() ? cause.getClass().getSimpleName() : message;
     }
 }

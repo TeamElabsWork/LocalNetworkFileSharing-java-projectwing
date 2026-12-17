@@ -35,6 +35,7 @@ public class MainController {
     private final ObservableList<String> transfers = FXCollections.observableArrayList();
     private final Label status = new Label();
     private Timeline refreshTimeline;
+    private boolean refreshFailureShowing;
 
     public MainController(UiServices services) {
         this.services = services;
@@ -118,6 +119,19 @@ public class MainController {
     }
 
     private void refresh() {
+        try {
+            refreshFromSnapshot();
+            refreshFailureShowing = false;
+        } catch (RuntimeException failure) {
+            if (!refreshFailureShowing) {
+                refreshFailureShowing = true;
+                ErrorFeedback.show(status.getScene() == null ? null : status.getScene().getWindow(),
+                        "Dashboard refresh failed", "The device and transfer lists could not be refreshed.", failure);
+            }
+        }
+    }
+
+    private void refreshFromSnapshot() {
         List<Peer> currentPeers = services.peers().snapshot();
         peers.setAll(currentPeers.stream()
                 .map(peer -> peer.deviceName() + "   " + peer.address().getHostAddress()
