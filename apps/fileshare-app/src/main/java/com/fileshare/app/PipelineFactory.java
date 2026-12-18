@@ -7,6 +7,7 @@ import com.fileshare.contracts.port.FileService;
 import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.TaskRunner;
 import com.fileshare.contracts.port.TransferEngine;
+import com.fileshare.contracts.port.TransferHistory;
 import com.fileshare.contracts.port.TransferStore;
 import com.fileshare.contracts.port.TransferTransport;
 import com.fileshare.contracts.registry.BackendContext;
@@ -15,6 +16,8 @@ import com.fileshare.discovery.InMemoryPeerDirectory;
 import com.fileshare.file.FileServiceRegistry;
 import com.fileshare.network.TransportRegistry;
 import com.fileshare.transfer.InMemoryTransferStore;
+import com.fileshare.transfer.FileTransferHistoryRepository;
+import com.fileshare.transfer.TransferHistoryService;
 import com.fileshare.transfer.TransferEngineRegistry;
 
 import java.io.IOException;
@@ -78,7 +81,13 @@ public final class PipelineFactory {
         DiscoveryService discovery = DiscoveryRegistry.get(backend(options, "discovery"), ctx);
         TransferEngine engine = TransferEngineRegistry.get(backend(options, "engine"), ctx);
 
-        return new AppContext(config, executor, peers, transfers, transport, files, discovery, engine);
+        TransferHistory history = TransferHistory.disabled();
+        if (Boolean.parseBoolean(options.getProperty("history.enabled", "true"))) {
+            Path historyPath = Path.of(options.getProperty("history.path",
+                    Path.of(System.getProperty("user.home"), ".fileshare", "transfer-history.csv").toString()));
+            history = new TransferHistoryService(new FileTransferHistoryRepository(historyPath), transfers, executor);
+        }
+        return new AppContext(config, executor, peers, transfers, transport, files, discovery, engine, history);
     }
 
     private static String backend(Properties options, String slot) {

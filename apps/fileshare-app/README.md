@@ -8,6 +8,16 @@ Wires everything together and provides the entry point (`com.fileshare.app.Main`
 
 This is the only module allowed to depend on all other modules.
 
+## Transfer history
+
+The History tab lists terminal transfers with their time, file name, peer, size, direction, and status.
+History is stored in `~/.fileshare/transfer-history.csv` by default. Set `history.enabled=false` in
+`pipeline.properties` to disable recording, or set `history.path` to use another file. Disabling recording leaves any
+existing file in place. Clear history from the tab to remove the saved entries while history is enabled.
+
+The app retains up to 1,000 entries. A corrupt file is moved aside with a `.corrupt-<id>` suffix and an empty history
+is used. If the file cannot be moved, writes are blocked to preserve it. Only transfer metadata is stored.
+
 ## Distribution
 
 Build from the repository root with JDK 21 and Maven 3.9 or newer.

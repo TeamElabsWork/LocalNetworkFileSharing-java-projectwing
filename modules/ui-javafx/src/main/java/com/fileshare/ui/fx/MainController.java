@@ -3,6 +3,8 @@ package com.fileshare.ui.fx;
 import com.fileshare.contracts.port.UiServices;
 import com.fileshare.contracts.model.Peer;
 import com.fileshare.contracts.model.TransferSession;
+import com.fileshare.contracts.port.TransferListener;
+import javafx.application.Platform;
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
@@ -14,6 +16,8 @@ import javafx.scene.Parent;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.SplitPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -36,6 +40,14 @@ public class MainController {
     private final Label status = new Label();
     private Timeline refreshTimeline;
     private boolean refreshFailureShowing;
+    private TransferHistoryController historyController;
+    private final TransferListener historyListener = session -> {
+        if (session.status().isTerminal()) {
+            Platform.runLater(() -> {
+                if (historyController != null) historyController.refreshIfVisible();
+            });
+        }
+    };
 
     public MainController(UiServices services) {
         this.services = services;
@@ -46,7 +58,7 @@ public class MainController {
         dashboard.getStyleClass().add("dashboard");
         dashboard.setPadding(new Insets(20));
         dashboard.setTop(createHeader());
-        dashboard.setCenter(createContent());
+        dashboard.setCenter(createTabs());
         dashboard.setBottom(createStatusBar());
 
         refresh();
@@ -57,9 +69,20 @@ public class MainController {
     }
 
     public void stop() {
+        services.transfers().removeListener(historyListener);
+        if (historyController != null) historyController.stop();
         if (refreshTimeline != null) {
             refreshTimeline.stop();
         }
+    }
+
+    private TabPane createTabs() {
+        Tab dashboard = new Tab("Dashboard", createContent());
+        dashboard.setClosable(false);
+        historyController = new TransferHistoryController(services.history());
+        Tab history = historyController.createTab();
+        services.transfers().addListener(historyListener);
+        return new TabPane(dashboard, history);
     }
 
     private Parent createHeader() {
