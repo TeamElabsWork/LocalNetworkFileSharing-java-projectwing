@@ -44,7 +44,13 @@ public final class PipelineFactory {
                 options.load(in);
             }
         } else {
-            LOG.warning("No " + file + " found - using default (mock) backends.");
+            try (InputStream in = PipelineFactory.class.getResourceAsStream("/config/pipeline.properties")) {
+                if (in != null) {
+                    options.load(in);
+                } else {
+                    LOG.warning("No " + file + " found - using default (mock) backends.");
+                }
+            }
         }
         return create(options);
     }
