@@ -25,9 +25,10 @@ class PipelineSmokeTest {
     @TempDir
     Path dir;
 
-    private static Properties fast() {
+    private Properties fast() {
         Properties p = new Properties();
         p.setProperty("simulated.step_ms", "0");
+        p.setProperty("history.path", dir.resolve("history.csv").toString());
         return p;
     }
 
