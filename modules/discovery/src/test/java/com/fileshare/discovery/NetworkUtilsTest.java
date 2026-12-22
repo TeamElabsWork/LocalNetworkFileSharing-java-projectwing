@@ -73,4 +73,23 @@ class NetworkUtilsTest {
         assertDoesNotThrow(NetworkUtils::broadcastAddresses);
         assertFalse(NetworkUtils.isLocalAddress(null));
     }
+
+    @Test
+void isLocalAddressTrueForLoopback() throws Exception {
+    assertTrue(NetworkUtils.isLocalAddress(ip("127.0.0.1"), List.of()));
+}
+
+@Test
+void isLocalAddressTrueForOwnAddress() throws Exception {
+    var wifi = iface("wlan0", true, false, false, false,
+            new AddrInfo(ip("192.168.1.5"), ip("192.168.1.255")));
+    assertTrue(NetworkUtils.isLocalAddress(ip("192.168.1.5"), List.of(wifi)));
+}
+
+@Test
+void isLocalAddressFalseForOtherAddress() throws Exception {
+    var wifi = iface("wlan0", true, false, false, false,
+            new AddrInfo(ip("192.168.1.5"), ip("192.168.1.255")));
+    assertFalse(NetworkUtils.isLocalAddress(ip("192.168.1.99"), List.of(wifi)));
+}
 }

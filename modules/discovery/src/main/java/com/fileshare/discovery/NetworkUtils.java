@@ -1,26 +1,3 @@
-// package com.fileshare.discovery;
-
-// import java.net.InetAddress;
-// import java.util.List;
-
-// /**
-//  * Chooses usable network interfaces/addresses (skip loopback, down and virtual interfaces).
-//  * STUB - see the NetworkUtils issue.
-//  */
-// public final class NetworkUtils {
-//     private NetworkUtils() {}
-
-//     /** Local IPv4 addresses of interfaces that are up and not loopback. */
-//     public static List<InetAddress> localIpv4Addresses() {
-//         throw new UnsupportedOperationException("TODO: NetworkUtils.localIpv4Addresses");
-//     }
-
-//     /** Broadcast addresses of all usable interfaces (plus 255.255.255.255 as fallback). */
-//     public static List<InetAddress> broadcastAddresses() {
-//         throw new UnsupportedOperationException("TODO: NetworkUtils.broadcastAddresses");
-//     }
-// }
-
 package com.fileshare.discovery;
 
 import java.net.Inet4Address;
@@ -35,12 +12,35 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Chooses usable network interfaces/addresses (skip loopback, down and virtual interfaces).
  */
 public final class NetworkUtils {
     private NetworkUtils() {}
+
+    private static final List<String> VIRTUAL_NAME_PREFIXES = List.of(
+        "docker", "veth", "br-", "virbr", "vmnet", "vboxnet", "tun", "tap", "utun", "wg");
+
+private static final List<String> VIRTUAL_TEXT_HINTS = List.of(
+        "docker", "virtualbox", "vmware", "hyper-v", "vethernet", "wireguard",
+        "tailscale", "zerotier", "bluetooth", "loopback");
+
+private static final Pattern VIRTUAL_WORDS = Pattern.compile("\\b(tap|tun|wg)\\b");
+
+static boolean looksVirtual(String name, String displayName) {
+    String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+    String d = displayName == null ? "" : displayName.toLowerCase(Locale.ROOT);
+    for (String p : VIRTUAL_NAME_PREFIXES) {
+        if (n.startsWith(p)) return true;
+    }
+    String text = n + " " + d;
+    for (String h : VIRTUAL_TEXT_HINTS) {
+        if (text.contains(h)) return true;
+    }
+    return VIRTUAL_WORDS.matcher(text).find();
+}
 
     /** One address of an interface plus its broadcast address (null if none). */
     record AddrInfo(InetAddress address, InetAddress broadcast) {}
@@ -49,10 +49,7 @@ public final class NetworkUtils {
     record IfaceInfo(String name, String displayName, boolean up, boolean loopback,
                      boolean pointToPoint, boolean virtual, List<AddrInfo> addresses) {}
 
-    private static final List<String> VIRTUAL_HINTS = List.of(
-            "docker", "veth", "br-", "virbr", "vmnet", "vboxnet", "virtualbox", "vmware",
-            "hyper-v", "vethernet", "tap", "tun", "utun", "wireguard", "wg", "tailscale",
-            "zerotier", "loopback", "bluetooth");
+    
 
     // ---------- public API ----------
 
@@ -67,11 +64,15 @@ public final class NetworkUtils {
     }
 
     /** True if the address belongs to this machine (used to ignore our own broadcasts). */
-    public static boolean isLocalAddress(InetAddress address) {
-        if (address == null) return false;
-        if (address.isLoopbackAddress()) return true;
-        return localIpv4Addresses().contains(address);
-    }
+public static boolean isLocalAddress(InetAddress address) {
+    return isLocalAddress(address, readInterfaces());
+}
+
+static boolean isLocalAddress(InetAddress address, List<IfaceInfo> ifaces) {
+    if (address == null) return false;
+    if (address.isLoopbackAddress()) return true;
+    return filterLocalAddresses(ifaces).contains(address);
+}
 
     // ---------- pure filtering (unit tested) ----------
 
@@ -106,14 +107,7 @@ public final class NetworkUtils {
                 && !looksVirtual(i.name(), i.displayName());
     }
 
-    static boolean looksVirtual(String name, String displayName) {
-        String text = ((name == null ? "" : name) + " " + (displayName == null ? "" : displayName))
-                .toLowerCase(Locale.ROOT);
-        for (String hint : VIRTUAL_HINTS) {
-            if (text.contains(hint)) return true;
-        }
-        return false;
-    }
+    
 
     static boolean isUsableIpv4(InetAddress a) {
         return a instanceof Inet4Address
