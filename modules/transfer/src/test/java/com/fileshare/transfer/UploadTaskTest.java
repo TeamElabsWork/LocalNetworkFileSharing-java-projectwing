@@ -1,0 +1,116 @@
+package com.fileshare.transfer;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fileshare.contracts.model.FileMetadata;
+import com.fileshare.contracts.model.TransferDirection;
+import com.fileshare.contracts.model.TransferSession;
+import com.fileshare.contracts.model.TransferStatus;
+import com.fileshare.contracts.port.PeerConnection;
+import com.fileshare.contracts.protocol.MessageType;
+import com.fileshare.contracts.protocol.ProtocolMessage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class UploadTaskTest {
+
+    @TempDir
+    Path dir;
+
+    private final byte[] data = "hello upload task".getBytes();
+
+    @Test
+    void sendsAllBytesAndCompletes() throws Exception {
+        TransferSession session = session();
+        Fake connection = new Fake(ok(session));
+        new UploadTask(session, connection, file(data), 4).run();
+
+        assertEquals(TransferStatus.COMPLETED, session.status());
+        assertArrayEquals(data, connection.bytes.toByteArray());
+        assertEquals(data.length, session.progress().transferredBytes());
+        assertEquals(MessageType.TRANSFER_COMPLETE, connection.sent.get(0).type());
+        assertTrue(connection.closed);
+    }
+
+    @Test
+    void failsWhenReceiverReportsFailure() throws Exception {
+        TransferSession session = session();
+        Fake connection = new Fake(new ProtocolMessage(MessageType.HASH_RESULT, "t1", Map.of("ok", "false")));
+        new UploadTask(session, connection, file(data), 4).run();
+
+        assertEquals(TransferStatus.FAILED, session.status());
+        assertTrue(connection.closed);
+    }
+
+    @Test
+    void failsWhenFileSizeChanged() throws Exception {
+        TransferSession session = session();
+        Fake connection = new Fake(ok(session));
+        new UploadTask(session, connection, file("short".getBytes()), 4).run();
+
+        assertEquals(TransferStatus.FAILED, session.status());
+        assertEquals(0, connection.bytes.size());
+        assertTrue(connection.closed);
+    }
+
+    @Test
+    void cancelsWhenInterrupted() throws Exception {
+        TransferSession session = session();
+        Fake connection = new Fake(ok(session));
+        UploadTask task = new UploadTask(session, connection, file(data), 4);
+        Thread.currentThread().interrupt();
+        task.run();
+
+        assertTrue(Thread.interrupted());
+        assertEquals(TransferStatus.CANCELLED, session.status());
+        assertTrue(connection.closed);
+    }
+
+    private Path file(byte[] content) throws IOException {
+        return Files.write(dir.resolve("f.bin"), content);
+    }
+
+    private TransferSession session() throws Exception {
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        // UploadTask does not use the direction
+        return new TransferSession(new FileMetadata("t1", "f.bin", data.length, hash), null,
+                TransferDirection.values()[0]);
+    }
+
+    private static ProtocolMessage ok(TransferSession session) {
+        return new ProtocolMessage(MessageType.HASH_RESULT, "t1",
+                Map.of("ok", "true", "calculatedSha256", session.file().sha256()));
+    }
+
+    private static final class Fake implements PeerConnection {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        final List<ProtocolMessage> sent = new ArrayList<>();
+        private final ProtocolMessage reply;
+        boolean closed;
+
+        Fake(ProtocolMessage reply) {
+            this.reply = reply;
+        }
+
+        @Override public void send(ProtocolMessage message) { sent.add(message); }
+        @Override public ProtocolMessage receive() { return reply; }
+        @Override public InputStream rawInput() { return new ByteArrayInputStream(new byte[0]); }
+        @Override public OutputStream rawOutput() { return bytes; }
+        @Override public String remoteDescription() { return "fake"; }
+        @Override public void close() { closed = true; }
+    }
+}
