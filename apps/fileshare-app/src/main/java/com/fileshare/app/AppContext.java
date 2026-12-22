@@ -6,9 +6,11 @@ import com.fileshare.contracts.port.FileService;
 import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.TaskRunner;
 import com.fileshare.contracts.port.TransferEngine;
+import com.fileshare.contracts.port.TransferHistory;
 import com.fileshare.contracts.port.TransferStore;
 import com.fileshare.contracts.port.TransferTransport;
 import com.fileshare.contracts.port.UiServices;
+import com.fileshare.ui.fx.FxThreadAssertions;
 
 import java.io.IOException;
 
@@ -23,9 +25,11 @@ public final class AppContext implements AutoCloseable {
     private final FileService files;
     private final DiscoveryService discovery;
     private final TransferEngine engine;
+    private final TransferHistory history;
 
     AppContext(AppConfig config, TaskRunner executor, PeerDirectory peers, TransferStore transfers,
-               TransferTransport transport, FileService files, DiscoveryService discovery, TransferEngine engine) {
+               TransferTransport transport, FileService files, DiscoveryService discovery, TransferEngine engine,
+               TransferHistory history) {
         this.config = config;
         this.executor = executor;
         this.peers = peers;
@@ -34,10 +38,12 @@ public final class AppContext implements AutoCloseable {
         this.files = files;
         this.discovery = discovery;
         this.engine = engine;
+        this.history = history;
     }
 
     /** Starts discovery and the engine. Call once at startup. */
     public void start() throws IOException {
+        FxThreadAssertions.assertNotFxThread();
         discovery.start();
         engine.start();
     }
@@ -45,13 +51,14 @@ public final class AppContext implements AutoCloseable {
     @Override
     public void close() {
         engine.stop();
+        history.close();
         discovery.stop();
         transport.stop();
         executor.shutdown();
     }
 
     public UiServices uiServices() {
-        return new UiServices(config, peers, engine, transfers);
+        return new UiServices(config, peers, engine, transfers, history);
     }
 
     public AppConfig config() { return config; }

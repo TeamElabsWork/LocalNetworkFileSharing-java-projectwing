@@ -56,6 +56,20 @@ make gui
 make check        # or: mvn -B verify
 ```
 
+### 5. Build and run the distribution
+
+From the repository root, build with JDK 21 and Maven 3.9 or newer.
+
+```bash
+mvn -B package
+java -jar apps/fileshare-app/target/fileshare-app-0.1.0-SNAPSHOT-all.jar
+```
+
+The JAR opens the desktop UI by default. Add `--cli` for the terminal interface. Add `--config <directory>` to use
+an external `pipeline.properties`. The JAR includes the default pipeline configuration and JavaFX libraries for the
+operating system and architecture used to build it. A machine running the JAR needs Java 21 and the normal desktop
+libraries for its OS. See the [distribution notes](apps/fileshare-app/README.md#distribution) for platform details.
+
 ---
 
 ## Repository Map & Module Breakdown

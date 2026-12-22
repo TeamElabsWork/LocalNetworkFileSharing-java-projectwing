@@ -24,3 +24,10 @@ Depends on: `contracts` only (it gets transport and file service through the por
 - Finished sessions can be explicitly pruned with `removeFinished(Duration)`. `Duration.ZERO` clears all finished sessions.
 - Cleanup also runs opportunistically when a new session is registered.
 - No background cleanup thread is created.
+
+## Local history
+
+`TransferHistoryService` listens for terminal sessions and serializes repository operations through `TaskRunner`.
+`FileTransferHistoryRepository` stores up to 1,000 records in UTF-8 CSV and replaces the file after successful writes.
+History is independent of the in-memory store's one-hour retention policy. The UI uses the asynchronous
+`TransferHistory` port for reading and clearing records.
