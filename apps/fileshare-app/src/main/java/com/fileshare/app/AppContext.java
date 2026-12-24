@@ -51,7 +51,7 @@ public final class AppContext implements AutoCloseable {
     }
 
     public UiServices uiServices() {
-        return new UiServices(config, peers, engine, transfers);
+        return new UiServices(config, peers, engine, transfers, executor);
     }
 
     public AppConfig config() { return config; }
