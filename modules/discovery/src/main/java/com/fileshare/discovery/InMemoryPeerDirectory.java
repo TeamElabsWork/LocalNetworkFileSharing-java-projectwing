@@ -5,9 +5,11 @@ import com.fileshare.contracts.model.PeerStatus;
 import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.PeerDirectoryEvent;
 import com.fileshare.contracts.port.PeerDirectoryListener;
+import com.fileshare.contracts.util.AppLog;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -22,14 +25,18 @@ import java.util.logging.Logger;
 public class InMemoryPeerDirectory implements PeerDirectory {
 
     private static final Logger LOGGER =
-            Logger.getLogger(InMemoryPeerDirectory.class.getName());
+            AppLog.get(InMemoryPeerDirectory.class);
 
     private final Map<String, Peer> peers = new HashMap<>();
-
     private final Object lock = new Object();
 
     private final List<PeerDirectoryListener> listeners =
             new CopyOnWriteArrayList<>();
+
+    private final Queue<PeerDirectoryEvent> pendingEvents =
+            new ArrayDeque<>();
+
+    private boolean dispatchingEvents = false;
 
     @Override
     public void addListener(PeerDirectoryListener listener) {
@@ -45,29 +52,24 @@ public class InMemoryPeerDirectory implements PeerDirectory {
     public void upsert(Peer peer) {
         Objects.requireNonNull(peer);
 
-        PeerDirectoryEvent event = null;
+        boolean shouldDispatch = false;
 
         synchronized (lock) {
             Peer previous = peers.get(peer.peerId());
 
+            peers.put(peer.peerId(), peer);
+
             if (previous == null) {
-                peers.put(peer.peerId(), peer);
-
-                event = new PeerDirectoryEvent(
-                        PeerDirectoryEvent.Type.PEER_ADDED, peer);
-
-            } else {
-                peers.put(peer.peerId(), peer);
-
-                if (!sameDetails(previous, peer)) {
-                    event = new PeerDirectoryEvent(
-                            PeerDirectoryEvent.Type.PEER_UPDATED, peer);
-                }
+                shouldDispatch = enqueueEvent(new PeerDirectoryEvent(
+                        PeerDirectoryEvent.Type.PEER_ADDED, peer));
+            } else if (!sameDetails(previous, peer)) {
+                shouldDispatch = enqueueEvent(new PeerDirectoryEvent(
+                        PeerDirectoryEvent.Type.PEER_UPDATED, peer));
             }
         }
 
-        if (event != null) {
-            notifyListeners(event);
+        if (shouldDispatch) {
+            drainEvents();
         }
     }
 
@@ -87,15 +89,19 @@ public class InMemoryPeerDirectory implements PeerDirectory {
 
     @Override
     public void remove(String peerId) {
-        Peer removed;
+        boolean shouldDispatch = false;
 
         synchronized (lock) {
-            removed = peers.remove(peerId);
+            Peer removed = peers.remove(peerId);
+
+            if (removed != null) {
+                shouldDispatch = enqueueEvent(new PeerDirectoryEvent(
+                        PeerDirectoryEvent.Type.PEER_REMOVED, removed));
+            }
         }
 
-        if (removed != null) {
-            notifyListeners(new PeerDirectoryEvent(
-                    PeerDirectoryEvent.Type.PEER_REMOVED, removed));
+        if (shouldDispatch) {
+            drainEvents();
         }
     }
 
@@ -114,7 +120,8 @@ public class InMemoryPeerDirectory implements PeerDirectory {
         Objects.requireNonNull(timeout);
         Objects.requireNonNull(now);
 
-        List<PeerDirectoryEvent> events = new ArrayList<>();
+        int changed = 0;
+        boolean shouldDispatch = false;
 
         synchronized (lock) {
             for (Map.Entry<String, Peer> entry : peers.entrySet()) {
@@ -129,18 +136,51 @@ public class InMemoryPeerDirectory implements PeerDirectory {
 
                     entry.setValue(offlinePeer);
 
-                    events.add(new PeerDirectoryEvent(
-                            PeerDirectoryEvent.Type.PEER_OFFLINE,
-                            offlinePeer));
+                    boolean startDispatch = enqueueEvent(
+                            new PeerDirectoryEvent(
+                                    PeerDirectoryEvent.Type.PEER_OFFLINE,
+                                    offlinePeer));
+
+                    shouldDispatch |= startDispatch;
+                    changed++;
                 }
             }
         }
 
-        for (PeerDirectoryEvent event : events) {
-            notifyListeners(event);
+        if (shouldDispatch) {
+            drainEvents();
         }
 
-        return events.size();
+        return changed;
+    }
+
+    // Must be called while holding lock.
+    private boolean enqueueEvent(PeerDirectoryEvent event) {
+        pendingEvents.add(event);
+
+        if (!dispatchingEvents) {
+            dispatchingEvents = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void drainEvents() {
+        while (true) {
+            PeerDirectoryEvent event;
+
+            synchronized (lock) {
+                event = pendingEvents.poll();
+
+                if (event == null) {
+                    dispatchingEvents = false;
+                    return;
+                }
+            }
+
+            notifyListeners(event);
+        }
     }
 
     private void notifyListeners(PeerDirectoryEvent event) {

@@ -83,6 +83,66 @@ class InMemoryPeerDirectoryTest {
         assertEquals(1, eventCount.get());
     }
 
+
+@RepeatedTest(100)
+void concurrentUpdatesToSamePeerPreserveEventOrder() throws Exception {
+    InMemoryPeerDirectory directory = new InMemoryPeerDirectory();
+
+    Instant now = Instant.now();
+
+    directory.upsert(peer("shared", now));
+
+    List<String> receivedNames =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    directory.addListener(event -> {
+        if (event.type() == PeerDirectoryEvent.Type.PEER_UPDATED) {
+            receivedNames.add(event.peer().deviceName());
+        }
+    });
+
+    int threadCount = 2;
+
+    ExecutorService executor =
+            Executors.newFixedThreadPool(threadCount);
+
+    CountDownLatch start = new CountDownLatch(1);
+
+    try {
+        Future<?> first = executor.submit(() -> {
+            start.await();
+            directory.upsert(new Peer(
+                    "shared", "update-A",
+                    InetAddress.getByName("192.168.1.10"),
+                    37021, now.plusSeconds(1), PeerStatus.ONLINE));
+            return null;
+        });
+
+        Future<?> second = executor.submit(() -> {
+            start.await();
+            directory.upsert(new Peer(
+                    "shared", "update-B",
+                    InetAddress.getByName("192.168.1.10"),
+                    37021, now.plusSeconds(2), PeerStatus.ONLINE));
+            return null;
+        });
+
+        start.countDown();
+
+        first.get();
+        second.get();
+
+        assertEquals(2, receivedNames.size());
+
+        Peer finalPeer = directory.find("shared").orElseThrow();
+
+        assertEquals(receivedNames.get(1), finalPeer.deviceName());
+
+    } finally {
+        executor.shutdownNow();
+    }
+}
+
     @Test
     void doesNotFireEventWhenOnlyLastSeenChanges() throws Exception {
         InMemoryPeerDirectory directory = new InMemoryPeerDirectory();
