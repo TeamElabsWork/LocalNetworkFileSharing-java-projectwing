@@ -1,0 +1,134 @@
+.root {
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-background-color: #f3f6fb;
+}
+
+.dashboard {
+    -fx-background-color: #f3f6fb;
+}
+
+.dashboard-header {
+    -fx-alignment: center-left;
+    -fx-padding: 18px 22px;
+    -fx-background-color: white;
+    -fx-background-radius: 14px;
+    -fx-border-color: #e3e9f2;
+    -fx-border-radius: 14px;
+}
+
+.app-title {
+    -fx-font-size: 22px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #16243a;
+}
+
+.device-details {
+    -fx-alignment: center-right;
+}
+
+.device-name {
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #243b5a;
+}
+
+.device-detail {
+    -fx-font-size: 12px;
+    -fx-text-fill: #61728a;
+}
+
+.dashboard-content {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.dashboard-content > .split-pane-divider {
+    -fx-padding: 0 8px;
+    -fx-background-color: transparent;
+}
+
+.dashboard-panel {
+    -fx-spacing: 12px;
+    -fx-padding: 18px;
+    -fx-background-color: white;
+    -fx-background-radius: 14px;
+    -fx-border-color: #e3e9f2;
+    -fx-border-radius: 14px;
+}
+
+.section-title {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #243b5a;
+}
+
+.dashboard-list {
+    -fx-background-color: #f8fafd;
+    -fx-background-radius: 8px;
+    -fx-border-color: #e8edf5;
+    -fx-border-radius: 8px;
+    -fx-padding: 4px;
+}
+
+.dashboard-list .list-cell {
+    -fx-padding: 11px 10px;
+    -fx-background-color: transparent;
+    -fx-text-fill: #34465e;
+    -fx-border-color: transparent transparent #edf1f6 transparent;
+    -fx-wrap-text: true;
+}
+
+.dashboard-list .list-cell:filled:selected {
+    -fx-background-color: #e7efff;
+    -fx-text-fill: #173d7a;
+}
+
+.peer-list .list-cell:offline {
+    -fx-text-fill: #748095;
+}
+
+.peer-list .list-cell:offline:selected {
+    -fx-text-fill: #485a75;
+}
+
+.peer-error {
+    -fx-text-fill: #b42318;
+}
+
+.transfer-scroll, .transfer-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.transfer-row {
+    -fx-background-color: #f8fafd;
+    -fx-background-radius: 10px;
+    -fx-border-color: #e3e9f2;
+    -fx-border-radius: 10px;
+}
+
+.transfer-title {
+    -fx-font-weight: bold;
+    -fx-text-fill: #243b5a;
+}
+
+.transfer-details, .transfer-status {
+    -fx-font-size: 12px;
+    -fx-text-fill: #52647c;
+}
+
+.transfer-status:completed { -fx-text-fill: #167044; }
+.transfer-status:failed { -fx-text-fill: #b42318; }
+.transfer-status:cancelled, .transfer-status:rejected { -fx-text-fill: #8a4b12; }
+.transfer-preparation { -fx-text-fill: #173d7a; }
+
+.status-bar {
+    -fx-alignment: center-left;
+    -fx-padding: 10px 14px;
+    -fx-background-color: #e9eef6;
+    -fx-background-radius: 8px;
+}
+
+.status-text {
+    -fx-font-size: 12px;
+    -fx-text-fill: #52647c;
+}
