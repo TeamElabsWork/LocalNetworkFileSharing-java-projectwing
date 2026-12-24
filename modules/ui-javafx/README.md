@@ -5,8 +5,18 @@ JavaFX desktop interface. Baseline: a window that shows the device name and numb
 | Class | Status |
 |---|---|
 | `FxLauncher`, `FileShareFxApp`, `MainController` | working skeleton |
-| `DeviceController`, `TransferController` | STUBS - see the UI issues |
+| `DeviceController` | Peer list, status styling and manual entry |
+| `TransferController` | Stub - see the transfer view issue |
 
 Rules: use only `UiServices`; never block the JavaFX thread; update the UI via `Platform.runLater`/properties.
 Run it: `make gui` (or `mvn -q -pl apps/fileshare-app exec:java -Dexec.args="--gui"`).
 Depends on: `contracts` + JavaFX only.
+
+## Device list
+
+The device list subscribes to `PeerDirectory` changes and refreshes on the JavaFX thread. Selection is retained by
+peer ID when the list changes. Offline peers are shown in muted text. The manual entry dialog accepts a numeric IP
+address and TCP port, with an optional display name. Manual peers remain online until removed from the directory.
+
+The directory listener and manual peer additions supply the prerequisites described in issues #10 and #15.
+The contracts changes require review by the affected module owners. Two-device verification remains a manual step.
