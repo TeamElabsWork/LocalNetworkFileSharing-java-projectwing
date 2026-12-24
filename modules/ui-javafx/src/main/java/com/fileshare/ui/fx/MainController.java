@@ -11,6 +11,7 @@ import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.scene.Parent;
+import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.SplitPane;
@@ -31,10 +32,10 @@ import java.util.List;
 public class MainController {
 
     private final UiServices services;
-    private final ObservableList<String> peers = FXCollections.observableArrayList();
     private final ObservableList<String> transfers = FXCollections.observableArrayList();
     private final Label status = new Label();
     private Timeline refreshTimeline;
+    private DeviceController deviceController;
 
     public MainController(UiServices services) {
         this.services = services;
@@ -56,6 +57,7 @@ public class MainController {
     }
 
     public void stop() {
+        if (deviceController != null) deviceController.stop();
         if (refreshTimeline != null) {
             refreshTimeline.stop();
         }
@@ -85,12 +87,12 @@ public class MainController {
     }
 
     private Parent createContent() {
-        ListView<String> peerList = new ListView<>(peers);
-        peerList.setPlaceholder(new Label("No devices discovered yet"));
+        deviceController = new DeviceController(services.peers(), services.config().tcpPort());
         ListView<String> transferList = new ListView<>(transfers);
         transferList.setPlaceholder(new Label("No active transfers"));
+        transferList.getStyleClass().add("dashboard-list");
 
-        VBox peerPanel = createPanel("Devices", peerList);
+        VBox peerPanel = createPanel("Devices", deviceController.createView());
         VBox transferPanel = createPanel("Active transfers", transferList);
         SplitPane content = new SplitPane(peerPanel, transferPanel);
         content.setOrientation(Orientation.HORIZONTAL);
@@ -100,13 +102,12 @@ public class MainController {
         return content;
     }
 
-    private VBox createPanel(String title, ListView<String> list) {
+    private VBox createPanel(String title, Node content) {
         Label heading = new Label(title);
         heading.getStyleClass().add("section-title");
-        list.getStyleClass().add("dashboard-list");
-        VBox panel = new VBox(10, heading, list);
+        VBox panel = new VBox(10, heading, content);
         panel.getStyleClass().add("dashboard-panel");
-        VBox.setVgrow(list, Priority.ALWAYS);
+        VBox.setVgrow(content, Priority.ALWAYS);
         return panel;
     }
 
@@ -118,15 +119,9 @@ public class MainController {
     }
 
     private void refresh() {
-        List<Peer> currentPeers = services.peers().snapshot();
-        peers.setAll(currentPeers.stream()
-                .map(peer -> peer.deviceName() + "   " + peer.address().getHostAddress()
-                        + ":" + peer.tcpPort() + "   " + peer.status())
-                .toList());
-
         List<TransferSession> currentTransfers = services.transfers().active();
         transfers.setAll(currentTransfers.stream().map(MainController::transferSummary).toList());
-        status.setText(currentPeers.size() + " devices   ·   " + currentTransfers.size() + " active transfers");
+        status.setText(deviceController.count() + " devices   ·   " + currentTransfers.size() + " active transfers");
     }
 
     private static String transferSummary(TransferSession transfer) {
