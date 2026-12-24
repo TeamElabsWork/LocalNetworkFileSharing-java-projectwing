@@ -95,6 +95,32 @@
     -fx-text-fill: #b42318;
 }
 
+.transfer-scroll, .transfer-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.transfer-row {
+    -fx-background-color: #f8fafd;
+    -fx-background-radius: 10px;
+    -fx-border-color: #e3e9f2;
+    -fx-border-radius: 10px;
+}
+
+.transfer-title {
+    -fx-font-weight: bold;
+    -fx-text-fill: #243b5a;
+}
+
+.transfer-details, .transfer-status {
+    -fx-font-size: 12px;
+    -fx-text-fill: #52647c;
+}
+
+.transfer-status:completed { -fx-text-fill: #167044; }
+.transfer-status:failed { -fx-text-fill: #b42318; }
+.transfer-status:cancelled, .transfer-status:rejected { -fx-text-fill: #8a4b12; }
+.transfer-preparation { -fx-text-fill: #173d7a; }
+
 .status-bar {
     -fx-alignment: center-left;
     -fx-padding: 10px 14px;

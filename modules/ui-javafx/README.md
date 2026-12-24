@@ -6,7 +6,7 @@ JavaFX desktop interface. Baseline: a window that shows the device name and numb
 |---|---|
 | `FxLauncher`, `FileShareFxApp`, `MainController` | working skeleton |
 | `DeviceController` | Peer list, status styling and manual entry |
-| `TransferController` | Stub - see the transfer view issue |
+| `TransferController`, `TransferRow` | Transfer cards, progress and cancellation |
 
 Rules: use only `UiServices`; never block the JavaFX thread; update the UI via `Platform.runLater`/properties.
 Run it: `make gui` (or `mvn -q -pl apps/fileshare-app exec:java -Dexec.args="--gui"`).
@@ -33,3 +33,10 @@ Incoming requests are shown one at a time with the sender, file name, size and d
 comes from `AppConfig.downloadDir()`. Users can choose another folder, accept or reject the request. The worker waits
 up to 120 seconds, including time spent in the queue. Closing the window or reaching the timeout rejects the request.
 Destination validation runs on the calling worker. Real downloads and replies require the network engine from issue #28.
+
+## Transfer view
+
+Each transfer has a card with its direction, peer, progress, byte count, speed, ETA and status. Store events mark
+the view for refresh, and the JavaFX timeline updates at most five times per second. Active cards also refresh while
+stalled so the speed and ETA can become unknown. Cancel requests run on the shared worker runner. Terminal cards
+remain visible while the store retains them.

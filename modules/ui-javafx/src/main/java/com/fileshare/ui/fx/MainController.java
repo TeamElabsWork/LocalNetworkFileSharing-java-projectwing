@@ -1,21 +1,16 @@
 package com.fileshare.ui.fx;
 
 import com.fileshare.contracts.port.UiServices;
-import com.fileshare.contracts.model.Peer;
-import com.fileshare.contracts.model.TransferSession;
 import com.fileshare.contracts.port.ApprovalDecision;
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
 import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
-import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.scene.Parent;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListView;
 import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -23,9 +18,6 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.util.Duration;
-
-import java.util.List;
-import java.util.ArrayList;
 
 /**
  * Coordinates the main dashboard.
@@ -35,17 +27,18 @@ import java.util.ArrayList;
 public class MainController {
 
     private final UiServices services;
-    private final ObservableList<String> transfers = FXCollections.observableArrayList();
     private final Label status = new Label();
     private Timeline refreshTimeline;
     private DeviceController deviceController;
     private final SendFileController sendController;
     private final IncomingRequestController incomingController;
+    private final TransferController transferController;
     private String incomingNotice;
     private PauseTransition noticeTimer;
 
     public MainController(UiServices services) {
         this.services = services;
+        this.transferController = new TransferController(services);
         this.sendController = new SendFileController(services, this::refresh);
         this.incomingController = new IncomingRequestController(services,
                 () -> status.getScene() == null ? null : status.getScene().getWindow(), this::showIncomingNotice);
@@ -73,6 +66,7 @@ public class MainController {
         services.engine().setIncomingRequestHandler((file, sender) ->
                 ApprovalDecision.reject("Application window is closed."));
         sendController.stop();
+        transferController.stop();
         if (deviceController != null) deviceController.stop();
         if (refreshTimeline != null) {
             refreshTimeline.stop();
@@ -105,12 +99,8 @@ public class MainController {
     private Parent createContent() {
         deviceController = new DeviceController(services.peers(), services.config().tcpPort(),
                 peer -> sendController.chooseAndSend(peer, status.getScene().getWindow()), sendController.preparingProperty());
-        ListView<String> transferList = new ListView<>(transfers);
-        transferList.setPlaceholder(new Label("No transfers yet"));
-        transferList.getStyleClass().add("dashboard-list");
-
         VBox peerPanel = createPanel("Devices", deviceController.createView());
-        VBox transferPanel = createPanel("Transfers", transferList);
+        VBox transferPanel = createPanel("Transfers", transferController.createView());
         SplitPane content = new SplitPane(peerPanel, transferPanel);
         content.setOrientation(Orientation.HORIZONTAL);
         content.setDividerPositions(0.48);
@@ -136,13 +126,8 @@ public class MainController {
     }
 
     private void refresh() {
-        List<TransferSession> currentTransfers = services.transfers().all();
-        List<String> rows = new ArrayList<>();
-        String preparation = sendController.preparationLabel();
-        if (preparation != null) rows.add(preparation);
-        currentTransfers.stream().map(MainController::transferSummary).forEach(rows::add);
-        transfers.setAll(rows);
-        long active = currentTransfers.stream().filter(session -> !session.status().isTerminal()).count();
+        transferController.setPreparation(sendController.preparationLabel());
+        int active = services.transfers().active().size();
         status.setText(incomingNotice != null ? incomingNotice
                 : deviceController.count() + " devices   ·   " + active + " active transfers");
     }
@@ -156,10 +141,4 @@ public class MainController {
         refresh();
     }
 
-    private static String transferSummary(TransferSession transfer) {
-        double percentage = transfer.progress().progressSnapshot().percentage();
-        String peerName = transfer.peer().map(Peer::deviceName).orElse("Unknown device");
-        return String.format("%s   ·   %s   ·   %s   ·   %.0f%%",
-                transfer.file().fileName(), peerName, transfer.status(), percentage);
-    }
 }
