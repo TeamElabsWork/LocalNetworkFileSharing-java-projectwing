@@ -22,4 +22,9 @@ public interface PeerDirectory {
 
     /** Marks peers not seen within {@code timeout} as OFFLINE. Returns how many changed. */
     int markStaleOffline(Duration timeout, Instant now);
+
+    /** Subscribe to changes other than a last-seen refresh. */
+    void addListener(PeerDirectoryListener listener);
+
+    void removeListener(PeerDirectoryListener listener);
 }
