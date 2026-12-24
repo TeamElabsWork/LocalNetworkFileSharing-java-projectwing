@@ -5,6 +5,8 @@ import com.fileshare.contracts.model.PeerStatus;
 import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.PeerDirectoryListener;
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
+import javafx.beans.value.ObservableBooleanValue;
 import javafx.css.PseudoClass;
 import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
@@ -24,20 +26,25 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /** Displays directory changes on the JavaFX thread and keeps selection by peer ID. */
 final class DeviceController {
     private static final PseudoClass OFFLINE = PseudoClass.getPseudoClass("offline");
     private final PeerDirectory directory;
     private final int defaultPort;
+    private final Consumer<Peer> send;
+    private final ObservableBooleanValue preparing;
     private final ListView<Peer> list = new ListView<>();
     private final AtomicBoolean refreshQueued = new AtomicBoolean();
     private final PeerDirectoryListener listener = event -> queueRefresh();
     private volatile boolean stopped;
 
-    DeviceController(PeerDirectory directory, int defaultPort) {
+    DeviceController(PeerDirectory directory, int defaultPort, Consumer<Peer> send, ObservableBooleanValue preparing) {
         this.directory = Objects.requireNonNull(directory);
         this.defaultPort = defaultPort;
+        this.send = Objects.requireNonNull(send);
+        this.preparing = Objects.requireNonNull(preparing);
     }
 
     VBox createView() {
@@ -54,7 +61,16 @@ final class DeviceController {
         });
         Button add = new Button("Add peer manually");
         add.setOnAction(event -> showManualDialog(add));
-        VBox content = new VBox(10, list, add);
+        Button sendButton = new Button("Send file...");
+        sendButton.disableProperty().bind(Bindings.createBooleanBinding(() -> {
+            Peer selected = list.getSelectionModel().getSelectedItem();
+            return preparing.get() || selected == null || selected.status() != PeerStatus.ONLINE;
+        }, list.getSelectionModel().selectedItemProperty(), preparing));
+        sendButton.setOnAction(event -> {
+            Peer selected = list.getSelectionModel().getSelectedItem();
+            if (selected != null && selected.status() == PeerStatus.ONLINE) send.accept(selected);
+        });
+        VBox content = new VBox(10, list, sendButton, add);
         VBox.setVgrow(list, Priority.ALWAYS);
         directory.addListener(listener);
         queueRefresh();

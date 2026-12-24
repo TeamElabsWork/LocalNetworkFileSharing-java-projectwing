@@ -23,6 +23,7 @@ import javafx.scene.layout.VBox;
 import javafx.util.Duration;
 
 import java.util.List;
+import java.util.ArrayList;
 
 /**
  * Coordinates the main dashboard.
@@ -36,9 +37,11 @@ public class MainController {
     private final Label status = new Label();
     private Timeline refreshTimeline;
     private DeviceController deviceController;
+    private final SendFileController sendController;
 
     public MainController(UiServices services) {
         this.services = services;
+        this.sendController = new SendFileController(services, this::refresh);
     }
 
     public Parent createView() {
@@ -57,6 +60,7 @@ public class MainController {
     }
 
     public void stop() {
+        sendController.stop();
         if (deviceController != null) deviceController.stop();
         if (refreshTimeline != null) {
             refreshTimeline.stop();
@@ -87,13 +91,14 @@ public class MainController {
     }
 
     private Parent createContent() {
-        deviceController = new DeviceController(services.peers(), services.config().tcpPort());
+        deviceController = new DeviceController(services.peers(), services.config().tcpPort(),
+                peer -> sendController.chooseAndSend(peer, status.getScene().getWindow()), sendController.preparingProperty());
         ListView<String> transferList = new ListView<>(transfers);
-        transferList.setPlaceholder(new Label("No active transfers"));
+        transferList.setPlaceholder(new Label("No transfers yet"));
         transferList.getStyleClass().add("dashboard-list");
 
         VBox peerPanel = createPanel("Devices", deviceController.createView());
-        VBox transferPanel = createPanel("Active transfers", transferList);
+        VBox transferPanel = createPanel("Transfers", transferList);
         SplitPane content = new SplitPane(peerPanel, transferPanel);
         content.setOrientation(Orientation.HORIZONTAL);
         content.setDividerPositions(0.48);
@@ -119,9 +124,14 @@ public class MainController {
     }
 
     private void refresh() {
-        List<TransferSession> currentTransfers = services.transfers().active();
-        transfers.setAll(currentTransfers.stream().map(MainController::transferSummary).toList());
-        status.setText(deviceController.count() + " devices   ·   " + currentTransfers.size() + " active transfers");
+        List<TransferSession> currentTransfers = services.transfers().all();
+        List<String> rows = new ArrayList<>();
+        String preparation = sendController.preparationLabel();
+        if (preparation != null) rows.add(preparation);
+        currentTransfers.stream().map(MainController::transferSummary).forEach(rows::add);
+        transfers.setAll(rows);
+        long active = currentTransfers.stream().filter(session -> !session.status().isTerminal()).count();
+        status.setText(deviceController.count() + " devices   ·   " + active + " active transfers");
     }
 
     private static String transferSummary(TransferSession transfer) {

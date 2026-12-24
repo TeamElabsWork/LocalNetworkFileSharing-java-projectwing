@@ -20,3 +20,9 @@ address and TCP port, with an optional display name. Manual peers remain online 
 
 The directory listener and manual peer additions supply the prerequisites described in issues #10 and #15.
 The contracts changes require review by the affected module owners. Two-device verification remains a manual step.
+
+## Sending a file
+
+Select an online device and choose **Send file...**. The file chooser runs on the JavaFX thread, while starting the
+transfer uses the shared `TaskRunner`. The Transfers panel shows preparation and registered sessions. Start errors and
+failed uploads are reported in a dialog. The real network backend still depends on issue #28.
