@@ -26,3 +26,10 @@ The contracts changes require review by the affected module owners. Two-device v
 Select an online device and choose **Send file...**. The file chooser runs on the JavaFX thread, while starting the
 transfer uses the shared `TaskRunner`. The Transfers panel shows preparation and registered sessions. Start errors and
 failed uploads are reported in a dialog. The real network backend still depends on issue #28.
+
+## Incoming requests
+
+Incoming requests are shown one at a time with the sender, file name, size and destination folder. The default folder
+comes from `AppConfig.downloadDir()`. Users can choose another folder, accept or reject the request. The worker waits
+up to 120 seconds, including time spent in the queue. Closing the window or reaching the timeout rejects the request.
+Destination validation runs on the calling worker. Real downloads and replies require the network engine from issue #28.

@@ -3,8 +3,10 @@ package com.fileshare.ui.fx;
 import com.fileshare.contracts.port.UiServices;
 import com.fileshare.contracts.model.Peer;
 import com.fileshare.contracts.model.TransferSession;
+import com.fileshare.contracts.port.ApprovalDecision;
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
+import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -38,10 +40,16 @@ public class MainController {
     private Timeline refreshTimeline;
     private DeviceController deviceController;
     private final SendFileController sendController;
+    private final IncomingRequestController incomingController;
+    private String incomingNotice;
+    private PauseTransition noticeTimer;
 
     public MainController(UiServices services) {
         this.services = services;
         this.sendController = new SendFileController(services, this::refresh);
+        this.incomingController = new IncomingRequestController(services,
+                () -> status.getScene() == null ? null : status.getScene().getWindow(), this::showIncomingNotice);
+        services.engine().setIncomingRequestHandler(incomingController);
     }
 
     public Parent createView() {
@@ -60,6 +68,10 @@ public class MainController {
     }
 
     public void stop() {
+        incomingController.close();
+        if (noticeTimer != null) noticeTimer.stop();
+        services.engine().setIncomingRequestHandler((file, sender) ->
+                ApprovalDecision.reject("Application window is closed."));
         sendController.stop();
         if (deviceController != null) deviceController.stop();
         if (refreshTimeline != null) {
@@ -131,7 +143,17 @@ public class MainController {
         currentTransfers.stream().map(MainController::transferSummary).forEach(rows::add);
         transfers.setAll(rows);
         long active = currentTransfers.stream().filter(session -> !session.status().isTerminal()).count();
-        status.setText(deviceController.count() + " devices   ·   " + active + " active transfers");
+        status.setText(incomingNotice != null ? incomingNotice
+                : deviceController.count() + " devices   ·   " + active + " active transfers");
+    }
+
+    private void showIncomingNotice(String message) {
+        incomingNotice = message;
+        if (noticeTimer != null) noticeTimer.stop();
+        noticeTimer = new PauseTransition(Duration.seconds(8));
+        noticeTimer.setOnFinished(event -> { incomingNotice = null; refresh(); });
+        noticeTimer.play();
+        refresh();
     }
 
     private static String transferSummary(TransferSession transfer) {
