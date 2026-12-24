@@ -58,6 +58,7 @@ final class IncomingRequestController implements IncomingRequestHandler, AutoClo
     @Override
     public ApprovalDecision onIncomingRequest(FileMetadata file, InetAddress sender) {
         if (Platform.isFxApplicationThread()) return ApprovalDecision.reject("Request must be handled on a worker.");
+        FxThreadAssertions.assertNotFxThread();
         if (closed.get()) return ApprovalDecision.reject("Application window is closed.");
         Request request = new Request(file, sender, new CompletableFuture<>());
         pending.add(request);

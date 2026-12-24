@@ -10,7 +10,6 @@ import com.fileshare.contracts.port.UiServices;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
-import javafx.scene.control.Alert;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
 
@@ -59,6 +58,7 @@ final class SendFileController {
         try {
             task = services.tasks().submit(() -> {
                 try {
+                    FxThreadAssertions.assertNotFxThread();
                     Peer current = services.peers().find(peer.peerId())
                             .orElseThrow(() -> new IOException("The selected device is no longer available."));
                     if (current.status() != PeerStatus.ONLINE) throw new IOException("The selected device is offline.");
@@ -82,23 +82,15 @@ final class SendFileController {
         preparing.set(false);
         refresh.run();
         if (failure != null) {
-            String message = failure.getMessage();
-            showError(owner, "The transfer could not be started", message);
+            ErrorFeedback.show(owner, "Could not send file", "The transfer could not be started", failure);
         }
     }
 
     private void showTransferFailure(TransferSession session) {
         if (stopped || owner == null || !reportedFailures.add(session.transferId())) return;
-        showError(owner, "Could not send " + session.file().fileName(), session.message().orElse(null));
-    }
-
-    private static void showError(Window owner, String heading, String message) {
-        Alert alert = new Alert(Alert.AlertType.ERROR);
-        if (owner != null) alert.initOwner(owner);
-        alert.setTitle("Could not send file");
-        alert.setHeaderText(heading);
-        alert.setContentText(message == null || message.isBlank() ? "Please check the file and device, then try again." : message);
-        alert.show();
+        String message = session.message().orElse("Please check the file and device, then try again.");
+        ErrorFeedback.show(owner, "Could not send file", "Could not send " + session.file().fileName(),
+                message, null);
     }
 
     void stop() {

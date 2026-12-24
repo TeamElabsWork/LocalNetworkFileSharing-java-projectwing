@@ -8,7 +8,6 @@ import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
-import javafx.scene.control.Alert;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.Priority;
@@ -105,6 +104,7 @@ public final class TransferController {
         try {
             services.tasks().submit(() -> {
                 try {
+                    FxThreadAssertions.assertNotFxThread();
                     services.engine().cancel(id);
                     Platform.runLater(() -> finishCancel(id, null));
                 } catch (RuntimeException failure) {
@@ -121,13 +121,8 @@ public final class TransferController {
         if (stopped) return;
         refresh();
         if (failure != null) {
-            Alert alert = new Alert(Alert.AlertType.ERROR);
-            if (rows.getScene() != null) alert.initOwner(rows.getScene().getWindow());
-            alert.setTitle("Could not cancel transfer");
-            alert.setHeaderText("The cancellation could not be requested");
-            String message = failure.getMessage();
-            alert.setContentText(message == null || message.isBlank() ? "Please try again." : message);
-            alert.show();
+            ErrorFeedback.show(rows.getScene() == null ? null : rows.getScene().getWindow(),
+                    "Could not cancel transfer", "The cancellation could not be requested", failure);
         }
     }
 

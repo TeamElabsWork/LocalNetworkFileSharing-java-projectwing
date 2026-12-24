@@ -40,3 +40,31 @@ Each transfer has a card with its direction, peer, progress, byte count, speed, 
 the view for refresh, and the JavaFX timeline updates at most five times per second. Active cards also refresh while
 stalled so the speed and ETA can become unknown. Cancel requests run on the shared worker runner. Terminal cards
 remain visible while the store retains them.
+
+## Error feedback and threading audit
+
+`ErrorFeedback` presents startup, send and cancellation failures consistently. Errors with an exception offer
+expandable technical details. Normal error dialogs are nonblocking. The startup dialog waits for dismissal before
+the application exits. Incoming destination failures remain visible in the status bar.
+
+The audit found the following boundaries in the current UI.
+
+| Path | Thread and handling |
+|---|---|
+| Application start and shutdown | `Main` starts and closes `AppContext` outside the JavaFX application thread. |
+| Discovery and peer updates | Directory events are coalesced by `DeviceController` and applied through `Platform.runLater`. |
+| File selection and sending | The chooser runs on JavaFX. `SendFileController` submits `engine.send` to the shared worker runner and posts results to JavaFX. |
+| Incoming requests | The calling worker waits for the decision and validates the destination. Dialogs and notices are posted to JavaFX. Calls from JavaFX are rejected. |
+| Transfer progress and cancellation | Store events mark the view dirty. JavaFX refreshes the cards at most five times per second. Cancellation runs on a worker. |
+| Address lookup | `FxLauncher` enumerates interfaces before launching JavaFX. |
+
+`FxThreadAssertions.assertNotFxThread()` guards application lifecycle and blocking UI service calls when JVM
+assertions are enabled with `-ea`. The guards do not require JavaFX dependencies in backend modules.
+
+### Manual verification still required
+
+With assertions enabled and the network backend available, throttle the connection and send a multi-gigabyte file.
+During discovery, connection, hashing, transfer and cancellation, move and resize the window and check that controls
+remain responsive. Disconnect the peer and confirm the error dialog and expandable details. Record the environment,
+file size, observed responsiveness and errors in the PR. The current network engine is a stub, so real network and
+large-file behavior cannot yet be verified on this branch.

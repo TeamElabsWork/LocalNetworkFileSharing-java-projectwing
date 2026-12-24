@@ -9,6 +9,7 @@ import com.fileshare.contracts.port.TransferEngine;
 import com.fileshare.contracts.port.TransferStore;
 import com.fileshare.contracts.port.TransferTransport;
 import com.fileshare.contracts.port.UiServices;
+import com.fileshare.ui.fx.FxThreadAssertions;
 
 import java.io.IOException;
 
@@ -38,12 +39,14 @@ public final class AppContext implements AutoCloseable {
 
     /** Starts discovery and the engine. Call once at startup. */
     public void start() throws IOException {
+        FxThreadAssertions.assertNotFxThread();
         discovery.start();
         engine.start();
     }
 
     @Override
     public void close() {
+        FxThreadAssertions.assertNotFxThread();
         engine.stop();
         discovery.stop();
         transport.stop();
