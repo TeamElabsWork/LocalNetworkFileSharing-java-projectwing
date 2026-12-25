@@ -6,11 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fileshare.contracts.port.PeerConnection;
 import com.fileshare.contracts.port.TransferTransport;
-import com.fileshare.contracts.protocol.MessageType;
+import com.fileshare.contracts.model.FileMetadata;
 import com.fileshare.contracts.protocol.ProtocolMessage;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -47,11 +46,11 @@ abstract class AbstractTransportTest {
     void exchangesControlMessagesBothWays() throws Exception {
         BlockingQueue<PeerConnection> accepted = startServer();
         try (PeerConnection client = newClientTransport().connect(InetAddress.getLoopbackAddress(), server.boundPort(), 2000)) {
-            ProtocolMessage request = new ProtocolMessage(MessageType.TRANSFER_REQUEST, "t-1", Map.of("fileName", "a.txt"));
+            ProtocolMessage request = ProtocolMessage.request(new FileMetadata("t-1", "a.txt", 0, "a".repeat(64)));
             client.send(request);
             PeerConnection serverSide = accepted.poll(5, TimeUnit.SECONDS);
             assertEquals(request, serverSide.receive());
-            ProtocolMessage reply = ProtocolMessage.of(MessageType.TRANSFER_ACCEPT, "t-1");
+            ProtocolMessage reply = ProtocolMessage.accept("t-1");
             serverSide.send(reply);
             assertEquals(reply, client.receive());
         }
