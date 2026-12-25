@@ -21,6 +21,7 @@ public class DiscoveryBroadcaster implements Runnable {
     private final AppConfig config;
     private final Supplier<List<InetAddress>> addressProvider;
     private final SocketProvider socketProvider;
+    private final boolean sharedSocket;
 
     @FunctionalInterface
     interface SocketProvider {
@@ -35,11 +36,17 @@ public class DiscoveryBroadcaster implements Runnable {
             AppConfig config,
             Supplier<List<InetAddress>> addressProvider,
             SocketProvider socketProvider) {
+        this(config, addressProvider, socketProvider, false);
+    }
+
+    DiscoveryBroadcaster(AppConfig config,
+            Supplier<List<InetAddress>> addressProvider,
+            SocketProvider socketProvider, boolean sharedSocket) {
         this.config = config;
         this.addressProvider = addressProvider;
         this.socketProvider = socketProvider;
+        this.sharedSocket = sharedSocket;
     }
-
     @Override
     public void run() {
         byte[] data;
@@ -63,7 +70,10 @@ public class DiscoveryBroadcaster implements Runnable {
 
         List<InetAddress> broadcastAddresses = addressProvider.get();
 
-        try (DatagramSocket socket = socketProvider.open()) {
+        DatagramSocket socket = null;
+        try {
+            socket = socketProvider.open();
+            if (socket == null) return;
             socket.setBroadcast(true);
 
             for (InetAddress address : broadcastAddresses) {
@@ -88,6 +98,8 @@ public class DiscoveryBroadcaster implements Runnable {
             LOGGER.log(Level.WARNING,
                     "Unable to create or use UDP broadcast socket",
                     exception);
+        } finally {
+            if (!sharedSocket && socket != null) socket.close();
         }
     }
 }

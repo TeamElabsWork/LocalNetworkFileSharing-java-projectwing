@@ -49,7 +49,7 @@ static boolean looksVirtual(String name, String displayName) {
     record IfaceInfo(String name, String displayName, boolean up, boolean loopback,
                      boolean pointToPoint, boolean virtual, List<AddrInfo> addresses) {}
 
-    
+
 
     // ---------- public API ----------
 
@@ -107,7 +107,7 @@ static boolean isLocalAddress(InetAddress address, List<IfaceInfo> ifaces) {
                 && !looksVirtual(i.name(), i.displayName());
     }
 
-    
+
 
     static boolean isUsableIpv4(InetAddress a) {
         return a instanceof Inet4Address
