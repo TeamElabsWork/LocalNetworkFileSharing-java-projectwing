@@ -62,7 +62,24 @@ class ProtocolMessageTest {
     void invalidFactoryArguments() {
         assertThrows(IllegalArgumentException.class, () -> ProtocolMessage.accept(" "));
         assertThrows(IllegalArgumentException.class, () -> ProtocolMessage.reject("id", ""));
-        assertThrows(IllegalArgumentException.class, () -> ProtocolMessage.hashResult("id", true, null));
+        assertThrows(NullPointerException.class, () -> ProtocolMessage.hashResult("id", true, null));
         assertThrows(IllegalArgumentException.class, () -> ProtocolMessage.resumeRequest("id", -1));
+    }
+
+    @Test
+    void factoriesRejectNullRequiredArguments() {
+        assertEquals("metadata", assertThrows(NullPointerException.class,
+                () -> ProtocolMessage.request(null)).getMessage());
+        assertEquals("id", assertThrows(NullPointerException.class,
+                () -> ProtocolMessage.reject(null, "denied")).getMessage());
+        assertEquals("reason", assertThrows(NullPointerException.class,
+                () -> ProtocolMessage.reject("id", null)).getMessage());
+        assertThrows(NullPointerException.class, () -> ProtocolMessage.accept(null));
+        assertThrows(NullPointerException.class, () -> ProtocolMessage.complete(null));
+        assertThrows(NullPointerException.class, () -> ProtocolMessage.cancel(null, null));
+        assertThrows(NullPointerException.class, () -> ProtocolMessage.hashResult(null, false, null));
+        assertThrows(NullPointerException.class, () -> ProtocolMessage.resumeRequest(null, 0));
+        assertDoesNotThrow(() -> ProtocolMessage.cancel("id", null).validate());
+        assertDoesNotThrow(() -> ProtocolMessage.hashResult("id", false, null).validate());
     }
 }

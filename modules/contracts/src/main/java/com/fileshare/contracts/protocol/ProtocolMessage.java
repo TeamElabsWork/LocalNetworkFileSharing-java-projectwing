@@ -18,24 +18,31 @@ public record ProtocolMessage(MessageType type, String transferId, Map<String, S
     }
 
     public static ProtocolMessage request(FileMetadata metadata) {
+        Objects.requireNonNull(metadata, "metadata");
         return checked(new ProtocolMessage(MessageType.TRANSFER_REQUEST, metadata.transferId(),
                 Map.of("fileName", metadata.fileName(), "sizeBytes", Long.toString(metadata.sizeBytes()),
                         "sha256", metadata.sha256())));
     }
 
     public static ProtocolMessage accept(String id) {
+        Objects.requireNonNull(id, "id");
         return checked(of(MessageType.TRANSFER_ACCEPT, id));
     }
 
     public static ProtocolMessage reject(String id, String reason) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(reason, "reason");
         return checked(new ProtocolMessage(MessageType.TRANSFER_REJECT, id, Map.of("reason", reason)));
     }
 
     public static ProtocolMessage complete(String id) {
+        Objects.requireNonNull(id, "id");
         return checked(of(MessageType.TRANSFER_COMPLETE, id));
     }
 
     public static ProtocolMessage hashResult(String id, boolean ok, String calculatedSha256) {
+        Objects.requireNonNull(id, "id");
+        if (ok) Objects.requireNonNull(calculatedSha256, "calculatedSha256");
         Map<String, String> fields = calculatedSha256 == null
                 ? Map.of("ok", Boolean.toString(ok))
                 : Map.of("ok", Boolean.toString(ok), "calculatedSha256", calculatedSha256);
@@ -43,11 +50,13 @@ public record ProtocolMessage(MessageType type, String transferId, Map<String, S
     }
 
     public static ProtocolMessage cancel(String id, String reason) {
+        Objects.requireNonNull(id, "id");
         return checked(new ProtocolMessage(MessageType.CANCEL, id,
                 reason == null ? Map.of() : Map.of("reason", reason)));
     }
 
     public static ProtocolMessage resumeRequest(String id, long offset) {
+        Objects.requireNonNull(id, "id");
         return checked(new ProtocolMessage(MessageType.RESUME_REQUEST, id,
                 Map.of("offset", Long.toString(offset))));
     }
