@@ -31,13 +31,14 @@ class UploadTaskTest {
     @TempDir
     Path dir;
 
+    private final InMemoryTransferStore store = new InMemoryTransferStore();
     private final byte[] data = "hello upload task".getBytes();
 
     @Test
     void sendsAllBytesAndCompletes() throws Exception {
         TransferSession session = session();
         Fake connection = new Fake(ok(session));
-        new UploadTask(session, connection, file(data), 4).run();
+        new UploadTask(session, connection, file(data), 4, store).run();
 
         assertEquals(TransferStatus.COMPLETED, session.status());
         assertArrayEquals(data, connection.bytes.toByteArray());
@@ -50,7 +51,7 @@ class UploadTaskTest {
     void failsWhenReceiverReportsFailure() throws Exception {
         TransferSession session = session();
         Fake connection = new Fake(new ProtocolMessage(MessageType.HASH_RESULT, "t1", Map.of("ok", "false")));
-        new UploadTask(session, connection, file(data), 4).run();
+        new UploadTask(session, connection, file(data), 4, store).run();
 
         assertEquals(TransferStatus.FAILED, session.status());
         assertTrue(connection.closed);
@@ -60,7 +61,7 @@ class UploadTaskTest {
     void failsWhenFileSizeChanged() throws Exception {
         TransferSession session = session();
         Fake connection = new Fake(ok(session));
-        new UploadTask(session, connection, file("short".getBytes()), 4).run();
+        new UploadTask(session, connection, file("short".getBytes()), 4, store).run();
 
         assertEquals(TransferStatus.FAILED, session.status());
         assertEquals(0, connection.bytes.size());
@@ -71,13 +72,35 @@ class UploadTaskTest {
     void cancelsWhenInterrupted() throws Exception {
         TransferSession session = session();
         Fake connection = new Fake(ok(session));
-        UploadTask task = new UploadTask(session, connection, file(data), 4);
+        UploadTask task = new UploadTask(session, connection, file(data), 4, store);
         Thread.currentThread().interrupt();
         task.run();
 
         assertTrue(Thread.interrupted());
         assertEquals(TransferStatus.CANCELLED, session.status());
         assertTrue(connection.closed);
+    }
+
+    @Test
+    void publishesStatusChangesToListeners() throws Exception {
+        TransferSession session = session();
+        List<TransferStatus> seen = new ArrayList<>();
+        store.addListener(changed -> seen.add(changed.status()));
+        new UploadTask(session, new Fake(ok(session)), file(data), 4, store).run();
+
+        assertTrue(seen.containsAll(List.of(TransferStatus.CONNECTING, TransferStatus.RUNNING,
+                TransferStatus.VERIFYING, TransferStatus.COMPLETED)));
+    }
+
+    @Test
+    void keepsExternalCancel() throws Exception {
+        TransferSession session = session();
+        store.transition(session, TransferStatus.CANCELLED);
+        Fake connection = new Fake(ok(session));
+        new UploadTask(session, connection, file(data), 4, store).run();
+
+        assertEquals(TransferStatus.CANCELLED, session.status());
+        assertEquals(0, connection.bytes.size());
     }
 
     private Path file(byte[] content) throws IOException {
@@ -87,8 +110,10 @@ class UploadTaskTest {
     private TransferSession session() throws Exception {
         String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
         // UploadTask does not use the direction
-        return new TransferSession(new FileMetadata("t1", "f.bin", data.length, hash), null,
+        TransferSession session = new TransferSession(new FileMetadata("t1", "f.bin", data.length, hash), null,
                 TransferDirection.values()[0]);
+        store.register(session);
+        return session;
     }
 
     private static ProtocolMessage ok(TransferSession session) {
