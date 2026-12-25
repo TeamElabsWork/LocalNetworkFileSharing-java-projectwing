@@ -3,6 +3,7 @@ package com.fileshare.transfer;
 import com.fileshare.contracts.model.TransferSession;
 import com.fileshare.contracts.model.TransferStatus;
 import com.fileshare.contracts.port.PeerConnection;
+import com.fileshare.contracts.port.TransferStore;
 import com.fileshare.contracts.protocol.MessageType;
 import com.fileshare.contracts.protocol.ProtocolException;
 import com.fileshare.contracts.protocol.ProtocolMessage;
@@ -28,10 +29,13 @@ public class UploadTask implements Runnable {
     private final PeerConnection connection;
     private final Path file;
     private final int bufferSize;
+    private final TransferStore store;
 
-    public UploadTask(TransferSession session, PeerConnection connection, Path file, int bufferSize) {
+    public UploadTask(TransferSession session, PeerConnection connection, Path file, int bufferSize,
+                      TransferStore store) {
         this.session = Objects.requireNonNull(session, "session");
         this.connection = Objects.requireNonNull(connection, "connection");
+        this.store = Objects.requireNonNull(store, "store");
         this.file = Objects.requireNonNull(file, "file");
         if (bufferSize <= 0) {
             throw new IllegalArgumentException("bufferSize must be positive");
@@ -42,17 +46,20 @@ public class UploadTask implements Runnable {
     @Override
     public void run() {
         try (connection) {
-            session.setStatus(TransferStatus.CONNECTING);
+            if (session.status() == TransferStatus.PENDING) {
+                moveTo(TransferStatus.CONNECTING);
+            }
             sendFile();
-            session.setStatus(TransferStatus.VERIFYING);
+            moveTo(TransferStatus.VERIFYING);
             connection.send(ProtocolMessage.of(MessageType.TRANSFER_COMPLETE, session.transferId()));
             checkResult(connection.receive());
-            session.setStatus(TransferStatus.COMPLETED);
+            moveTo(TransferStatus.COMPLETED);
         } catch (IOException | ProtocolException | RuntimeException e) {
             if (Thread.currentThread().isInterrupted() || session.status() == TransferStatus.CANCELLED) {
-                session.setStatus(TransferStatus.CANCELLED);
-            } else {
-                session.fail("Upload failed: " + e.getMessage());
+                store.transition(session, TransferStatus.CANCELLED);
+            } else if (!session.status().isTerminal()) {
+                session.setMessage("Upload failed: " + e.getMessage());
+                store.transition(session, TransferStatus.FAILED);
             }
         }
     }
@@ -67,10 +74,10 @@ public class UploadTask implements Runnable {
             OutputStream out = connection.rawOutput();
             byte[] buffer = new byte[bufferSize];
             long remaining = size;
-            session.setStatus(TransferStatus.RUNNING);
+            moveTo(TransferStatus.RUNNING);
             session.progress().start();
             while (remaining > 0) {
-                checkInterrupted();
+                checkCancelled();
                 int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
                 if (read < 0) {
                     throw new IOException("File shrank during transfer");
@@ -78,6 +85,7 @@ public class UploadTask implements Runnable {
                 out.write(buffer, 0, read);
                 digest.update(buffer, 0, read);
                 session.progress().add(read);
+                store.publish(session);
                 remaining -= read;
             }
             if (in.read() != -1) {
@@ -88,7 +96,7 @@ public class UploadTask implements Runnable {
         if (!HexFormat.of().formatHex(digest.digest()).equals(session.file().sha256())) {
             throw new IOException("File content changed since it was offered");
         }
-        checkInterrupted();
+        checkCancelled();
     }
 
     private void checkResult(ProtocolMessage reply) throws IOException {
@@ -101,8 +109,14 @@ public class UploadTask implements Runnable {
         }
     }
 
-    private static void checkInterrupted() throws InterruptedIOException {
-        if (Thread.currentThread().isInterrupted()) {
+    private void moveTo(TransferStatus next) throws IOException {
+        if (!store.transition(session, next)) {
+            throw new IOException("Cannot move transfer from " + session.status() + " to " + next);
+        }
+    }
+
+    private void checkCancelled() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted() || session.status() == TransferStatus.CANCELLED) {
             throw new InterruptedIOException("Upload cancelled");
         }
     }
