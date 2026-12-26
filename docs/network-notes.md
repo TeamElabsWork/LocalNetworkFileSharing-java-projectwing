@@ -2,7 +2,8 @@
 
 ## Status
 
-Two-laptop verification is pending. The automated tests exercise packet handling locally. They cannot establish
+Two-laptop verification is pending. The automated tests exercise two UDP services over loopback, packet handling,
+offline detection and restart locally. They cannot establish
 whether broadcast traffic reaches another physical device. Record actual observations below after running the test.
 
 ## Reproduce
@@ -37,3 +38,11 @@ whether broadcast traffic reaches another physical device. Record actual observa
 Guest Wi-Fi, access-point client isolation and some hotspots block local broadcasts or client traffic.
 Host firewalls may also block UDP. If discovery fails, check the network's isolation settings and the firewall
 rule for the configured port. Record any network restrictions and firewall changes in the results above.
+
+## Related issue scope
+
+Issue #14 covers the physical CLI verification. The implementation also includes the discovery prerequisites from
+#8 (interface addresses), #11 (periodic announcements), #12 (packet reception and replies), and #13 (service lifecycle
+and stale-peer sweeping), because the target `main` still contains stubs for those components. Those issues are
+already closed on GitHub. This PR supplies the code needed to run #14 against that baseline and does not claim to
+close them again. Offline peers remain in the directory for the CLI to display. No goodbye packet is sent.

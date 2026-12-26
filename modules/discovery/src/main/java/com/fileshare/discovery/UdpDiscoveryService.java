@@ -6,16 +6,20 @@ import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.TaskRunner;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
+import java.util.function.Supplier;
 
 public class UdpDiscoveryService implements DiscoveryService {
 
     private final AppConfig config;
     private final PeerDirectory directory;
     private final TaskRunner executor;
+    private final Supplier<List<InetSocketAddress>> destinations;
     private DiscoveryListener listener;
     private Future<?> listenerTask;
     private ScheduledFuture<?> broadcasterTask;
@@ -23,9 +27,16 @@ public class UdpDiscoveryService implements DiscoveryService {
     private boolean running;
 
     public UdpDiscoveryService(AppConfig config, PeerDirectory directory, TaskRunner executor) {
+        this(config, directory, executor, () -> NetworkUtils.broadcastAddresses().stream()
+                .map(address -> new InetSocketAddress(address, config.discoveryPort())).toList());
+    }
+
+    UdpDiscoveryService(AppConfig config, PeerDirectory directory, TaskRunner executor,
+                        Supplier<List<InetSocketAddress>> destinations) {
         this.config = config;
         this.directory = directory;
         this.executor = executor;
+        this.destinations = destinations;
     }
 
     @Override
@@ -34,7 +45,7 @@ public class UdpDiscoveryService implements DiscoveryService {
             return;
         }
 
-        DiscoveryListener newListener = new DiscoveryListener(config, directory);
+        DiscoveryListener newListener = new DiscoveryListener(config, directory, destinations, this::listenerTerminated);
         newListener.open();
         Future<?> newListenerTask;
         try {
@@ -49,7 +60,11 @@ public class UdpDiscoveryService implements DiscoveryService {
             newBroadcasterTask = executor.scheduleAtFixedRate(
                     new DiscoveryBroadcaster(newListener), 0, config.discoveryIntervalMs());
             newSweeperTask = executor.scheduleAtFixedRate(
-                    () -> directory.markStaleOffline(Duration.ofMillis(config.peerTimeoutMs()), Instant.now()),
+                    () -> {
+                        if (!newListener.isStopped()) {
+                            directory.markStaleOffline(Duration.ofMillis(config.peerTimeoutMs()), Instant.now());
+                        }
+                    },
                     1_000, 1_000);
             listener = newListener;
             listenerTask = newListenerTask;
@@ -67,6 +82,13 @@ public class UdpDiscoveryService implements DiscoveryService {
             }
             throw exception;
         }
+    }
+
+    private synchronized void listenerTerminated(DiscoveryListener ended) {
+        if (listener != ended) return;
+        // The listener has already closed its socket. Do not interrupt its own worker.
+        listenerTask = null;
+        stop();
     }
 
     @Override

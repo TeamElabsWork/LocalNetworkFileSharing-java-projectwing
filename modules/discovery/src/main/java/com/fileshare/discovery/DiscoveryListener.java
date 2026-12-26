@@ -11,6 +11,9 @@ import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.time.Instant;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -24,12 +27,22 @@ public class DiscoveryListener implements Runnable {
 
     private final AppConfig config;
     private final PeerDirectory directory;
+    private final Supplier<List<InetSocketAddress>> destinations;
+    private final Consumer<DiscoveryListener> onExit;
     private volatile DatagramSocket socket;
     private volatile boolean stopped;
 
     public DiscoveryListener(AppConfig config, PeerDirectory directory) {
+        this(config, directory, () -> NetworkUtils.broadcastAddresses().stream()
+                .map(address -> new InetSocketAddress(address, config.discoveryPort())).toList(), ignored -> {});
+    }
+
+    DiscoveryListener(AppConfig config, PeerDirectory directory, Supplier<List<InetSocketAddress>> destinations,
+                      Consumer<DiscoveryListener> onExit) {
         this.config = config;
         this.directory = directory;
+        this.destinations = destinations;
+        this.onExit = onExit;
     }
 
     @Override
@@ -61,10 +74,8 @@ public class DiscoveryListener implements Runnable {
                 LOG.log(Level.WARNING, "Unable to receive UDP discovery packet", exception);
             }
         } finally {
-            if (listener != null) {
-                listener.close();
-            }
-            socket = null;
+            stop();
+            onExit.accept(this);
         }
     }
 
@@ -93,7 +104,10 @@ public class DiscoveryListener implements Runnable {
         if (current != null) {
             current.close();
         }
+        socket = null;
     }
+
+    boolean isStopped() { return stopped; }
 
     void broadcast() throws IOException {
         DatagramSocket current = socket;
@@ -102,11 +116,18 @@ public class DiscoveryListener implements Runnable {
         }
         byte[] data = new DiscoveryMessage(DiscoveryMessage.Type.DISCOVER, config.deviceId(),
                 config.deviceName(), config.tcpPort()).encode();
-        for (java.net.InetAddress address : NetworkUtils.broadcastAddresses()) {
+        sendToAll(data, destinations.get(), current::send);
+    }
+
+    @FunctionalInterface
+    interface PacketSender { void send(DatagramPacket packet) throws IOException; }
+
+    void sendToAll(byte[] data, List<InetSocketAddress> targets, PacketSender sender) {
+        for (InetSocketAddress target : targets) {
             try {
-                current.send(new DatagramPacket(data, data.length, address, config.discoveryPort()));
+                sender.send(new DatagramPacket(data, data.length, target));
             } catch (IOException exception) {
-                if (!stopped) LOG.log(Level.WARNING, "Unable to broadcast discovery to " + address, exception);
+                if (!stopped) LOG.log(Level.WARNING, "Unable to broadcast discovery to " + target, exception);
             }
         }
     }

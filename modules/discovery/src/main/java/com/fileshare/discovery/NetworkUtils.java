@@ -20,7 +20,8 @@ public final class NetworkUtils {
         Set<InetAddress> addresses = new LinkedHashSet<>();
         for (NetworkInterface networkInterface : interfaces()) {
             try {
-                if (!networkInterface.isUp() || networkInterface.isLoopback() || networkInterface.isVirtual()) {
+                if (!networkInterface.isUp() || networkInterface.isLoopback() || networkInterface.isVirtual()
+                        || networkInterface.isPointToPoint()) {
                     continue;
                 }
                 Enumeration<InetAddress> candidates = networkInterface.getInetAddresses();
@@ -40,7 +41,8 @@ public final class NetworkUtils {
         Set<InetAddress> addresses = new LinkedHashSet<>();
         for (NetworkInterface networkInterface : interfaces()) {
             try {
-                if (!networkInterface.isUp() || networkInterface.isLoopback() || networkInterface.isVirtual()) {
+                if (!networkInterface.isUp() || networkInterface.isLoopback() || networkInterface.isVirtual()
+                        || networkInterface.isPointToPoint()) {
                     continue;
                 }
                 for (InterfaceAddress interfaceAddress : networkInterface.getInterfaceAddresses()) {
