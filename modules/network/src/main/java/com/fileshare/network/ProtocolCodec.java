@@ -14,11 +14,13 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Encodes and decodes TCP control messages using the length-prefixed wire format
+ * Encodes and decodes TCP control messages using the length-prefixed wire
+ * format
  * in docs/protocol.md. This class operates only on streams; it owns no sockets.
  */
 public final class ProtocolCodec {
-    private ProtocolCodec() {}
+    private ProtocolCodec() {
+    }
 
     /** Maximum number of bytes after the four-byte length prefix. */
     public static final int MAX_FRAME_BYTES = 64 * 1024;
@@ -31,8 +33,10 @@ public final class ProtocolCodec {
      * The frame is encoded and validated before anything is written to {@code out}.
      */
     public static void write(DataOutputStream out, ProtocolMessage message) throws IOException, ProtocolException {
-        if (out == null) throw new NullPointerException("out");
-        if (message == null) throw new NullPointerException("message");
+        if (out == null)
+            throw new NullPointerException("out");
+        if (message == null)
+            throw new NullPointerException("message");
 
         message.validate();
         int wireId = wireId(message.type());
@@ -66,19 +70,27 @@ public final class ProtocolCodec {
 
     /**
      * Reads exactly one TCP control frame. Invalid frames produce
-     * {@link ProtocolException}; an incomplete stream produces {@link EOFException}.
+     * {@link ProtocolException}; an incomplete stream produces
+     * {@link EOFException}.
      */
     public static ProtocolMessage read(DataInputStream in) throws IOException, ProtocolException {
-        if (in == null) throw new NullPointerException("in");
+        if (in == null)
+            throw new NullPointerException("in");
 
-        // Read and validate the peer-controlled size before allocating the frame buffer.
+        // Read and validate the peer-controlled size before allocating the frame
+        // buffer.
         int frameLength = in.readInt();
         if (frameLength < MIN_FRAME_BYTES || frameLength > MAX_FRAME_BYTES) {
             throw new ProtocolException("Frame length out of range: " + frameLength);
         }
 
         byte[] frameBytes = new byte[frameLength];
-        in.readFully(frameBytes);
+
+        try {
+            in.readFully(frameBytes);
+        } catch (EOFException exception) {
+            throw new ProtocolException("Truncated TCP frame body", exception);
+        }
 
         try (DataInputStream frame = new DataInputStream(new ByteArrayInputStream(frameBytes))) {
             MessageType type = messageType(frame.readUnsignedByte());
@@ -125,7 +137,7 @@ public final class ProtocolCodec {
             case CANCEL -> 7;
             case RESUME_REQUEST -> 8;
             case DISCOVER, DISCOVER_RESPONSE ->
-                    throw new ProtocolException("Discovery messages use the separate UDP packet format");
+                throw new ProtocolException("Discovery messages use the separate UDP packet format");
         };
     }
 
