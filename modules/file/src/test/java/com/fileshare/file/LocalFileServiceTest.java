@@ -175,6 +175,22 @@ class LocalFileServiceTest {
   }
 
   @Test
+  void deletePartFileDoesNotDeleteUnownedPartFile() throws Exception {
+    LocalFileService service = createService();
+
+    Path unrelatedDir = dir.resolve("unrelated");
+    Files.createDirectories(unrelatedDir);
+
+    Path unrelatedPartFile = unrelatedDir.resolve("someone-elses-file.part");
+    Files.writeString(unrelatedPartFile, "important data");
+
+    service.deletePartFile(unrelatedPartFile);
+
+    assertTrue(Files.exists(unrelatedPartFile));
+    assertEquals("important data", Files.readString(unrelatedPartFile));
+  }
+
+  @Test
   void fileChunkWriterDoesNotOverwriteExistingPartFile() throws Exception {
     LocalFileService service = createService();
 
