@@ -1,7 +1,7 @@
 package com.fileshare.contracts.port;
 
 import com.fileshare.contracts.model.FileMetadata;
-
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
 
@@ -35,4 +35,21 @@ public interface FileService {
      * Implementations must never throw exceptions.
      */
     void deletePartFile(Path partFile);
+        /** Sequential reader over a local file. The caller must close it. */
+    interface ChunkReader extends Closeable {
+
+        /**
+         * Reads the next bytes into {@code destination}. Returns the number of
+         * bytes read, or -1 at end of file.
+         */
+        int read(byte[] destination) throws IOException;
+    }
+
+    /**
+     * Opens {@code file} for reading in chunks of at most {@code bufferSize}
+     * bytes. The default implementation does not support reading.
+     */
+    default ChunkReader openChunkReader(Path file, int bufferSize) throws IOException {
+        throw new UnsupportedOperationException("Chunk reading is not supported");
+    }
 }

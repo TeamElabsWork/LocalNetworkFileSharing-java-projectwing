@@ -1,5 +1,5 @@
 package com.fileshare.file;
-
+import com.fileshare.contracts.port.FileService;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -8,7 +8,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Objects;
 
 /** Reads a file in fixed-size chunks (sender side). */
-public class FileChunkReader implements AutoCloseable {
+public class FileChunkReader implements FileService.ChunkReader {
 
     private final FileChannel channel;
     private final int bufferSize;
@@ -24,6 +24,7 @@ public class FileChunkReader implements AutoCloseable {
         this.bufferSize = bufferSize;
     }
 
+    @Override
     /** Reads up to the configured chunk size and returns bytes read, or -1 at EOF. */
     public int read(byte[] destination) throws IOException {
         Objects.requireNonNull(destination, "destination");
