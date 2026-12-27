@@ -246,7 +246,7 @@ public class LocalFileService implements FileService {
             }
         }
     }
-    
+
     @Override
     public ChunkReader openChunkReader(Path file, int bufferSize) throws IOException {
         return new FileChunkReader(file, bufferSize);

@@ -29,17 +29,17 @@ class StubFileServiceTest {
         assertThrows(IOException.class, () -> new StubFileService().describe(dir.resolve("nope"), "t-1"));
     }
 
-        @Test
+    @Test
     void openChunkReaderReadsInChunks() throws IOException {
         Path source = dir.resolve("chunks.bin");
-        java.nio.file.Files.write(source, new byte[] {1, 2, 3, 4, 5});
+        Files.write(source, new byte[] {1, 2, 3, 4, 5});
 
         try (var reader = new StubFileService().openChunkReader(source, 2)) {
             byte[] buffer = new byte[8];
-            org.junit.jupiter.api.Assertions.assertEquals(2, reader.read(buffer));
-            org.junit.jupiter.api.Assertions.assertEquals(2, reader.read(buffer));
-            org.junit.jupiter.api.Assertions.assertEquals(1, reader.read(buffer));
-            org.junit.jupiter.api.Assertions.assertEquals(-1, reader.read(buffer));
+            assertEquals(2, reader.read(buffer));
+            assertEquals(2, reader.read(buffer));
+            assertEquals(1, reader.read(buffer));
+            assertEquals(-1, reader.read(buffer));
         }
     }
 }

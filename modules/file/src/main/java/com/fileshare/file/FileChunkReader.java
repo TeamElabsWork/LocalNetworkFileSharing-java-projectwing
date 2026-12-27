@@ -1,4 +1,5 @@
 package com.fileshare.file;
+
 import com.fileshare.contracts.port.FileService;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -24,8 +25,8 @@ public class FileChunkReader implements FileService.ChunkReader {
         this.bufferSize = bufferSize;
     }
 
-    @Override
     /** Reads up to the configured chunk size and returns bytes read, or -1 at EOF. */
+    @Override
     public int read(byte[] destination) throws IOException {
         Objects.requireNonNull(destination, "destination");
 
