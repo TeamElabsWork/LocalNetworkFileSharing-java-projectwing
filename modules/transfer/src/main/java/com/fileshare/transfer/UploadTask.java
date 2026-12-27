@@ -2,6 +2,7 @@ package com.fileshare.transfer;
 
 import com.fileshare.contracts.model.TransferSession;
 import com.fileshare.contracts.model.TransferStatus;
+import com.fileshare.contracts.port.FileService;
 import com.fileshare.contracts.port.PeerConnection;
 import com.fileshare.contracts.port.TransferStore;
 import com.fileshare.contracts.protocol.MessageType;
@@ -9,7 +10,6 @@ import com.fileshare.contracts.protocol.ProtocolException;
 import com.fileshare.contracts.protocol.ProtocolMessage;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -30,12 +30,14 @@ public class UploadTask implements Runnable {
     private final Path file;
     private final int bufferSize;
     private final TransferStore store;
+    private final FileService fileService;
 
     public UploadTask(TransferSession session, PeerConnection connection, Path file, int bufferSize,
-                      TransferStore store) {
+                      TransferStore store, FileService fileService) {
         this.session = Objects.requireNonNull(session, "session");
         this.connection = Objects.requireNonNull(connection, "connection");
         this.store = Objects.requireNonNull(store, "store");
+        this.fileService = Objects.requireNonNull(fileService, "fileService");
         this.file = Objects.requireNonNull(file, "file");
         if (bufferSize <= 0) {
             throw new IllegalArgumentException("bufferSize must be positive");
@@ -70,7 +72,7 @@ public class UploadTask implements Runnable {
             throw new IOException("File changed since it was offered");
         }
         MessageDigest digest = sha256();
-        try (InputStream in = Files.newInputStream(file)) {
+        try (FileService.ChunkReader reader = fileService.openChunkReader(file, bufferSize)) {
             OutputStream out = connection.rawOutput();
             byte[] buffer = new byte[bufferSize];
             long remaining = size;
@@ -78,9 +80,12 @@ public class UploadTask implements Runnable {
             session.progress().start();
             while (remaining > 0) {
                 checkCancelled();
-                int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                int read = reader.read(buffer);
                 if (read < 0) {
                     throw new IOException("File shrank during transfer");
+                }
+                if (read > remaining) {
+                    throw new IOException("File grew during transfer");
                 }
                 out.write(buffer, 0, read);
                 digest.update(buffer, 0, read);
@@ -88,7 +93,7 @@ public class UploadTask implements Runnable {
                 store.publish(session);
                 remaining -= read;
             }
-            if (in.read() != -1) {
+            if (reader.read(buffer) != -1) {
                 throw new IOException("File grew during transfer");
             }
             out.flush();
