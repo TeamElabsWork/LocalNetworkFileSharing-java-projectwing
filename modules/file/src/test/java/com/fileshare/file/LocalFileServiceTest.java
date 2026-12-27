@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -12,6 +13,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.nio.file.StandardOpenOption;
 
 class LocalFileServiceTest {
 
@@ -73,6 +85,75 @@ class LocalFileServiceTest {
   }
 
   @Test
+  void concurrentFinalizationsDoNotOverwriteFiles() throws Exception {
+    LocalFileService service = createService();
+
+    Path targetDir = dir.resolve("concurrent-downloads");
+    int downloadCount = 10;
+
+    ExecutorService executor = Executors.newFixedThreadPool(downloadCount);
+    CountDownLatch ready = new CountDownLatch(downloadCount);
+    CountDownLatch start = new CountDownLatch(1);
+
+    List<Future<Path>> futures = new ArrayList<>();
+
+    try {
+      for (int i = 0; i < downloadCount; i++) {
+        final String content = "download-content-" + i;
+
+        futures.add(executor.submit(() -> {
+          Path partFile = service.partFileFor(targetDir, "report.txt");
+
+          Files.writeString(
+              partFile,
+              content,
+              StandardOpenOption.CREATE_NEW,
+              StandardOpenOption.WRITE);
+
+          ready.countDown();
+
+          if (!start.await(10, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("Timed out waiting to start");
+          }
+
+          return service.finalizeDownload(
+              partFile,
+              targetDir,
+              "report.txt");
+        }));
+      }
+
+      assertTrue(ready.await(10, TimeUnit.SECONDS));
+      start.countDown();
+
+      Set<Path> finalizedFiles = new HashSet<>();
+
+      for (Future<Path> future : futures) {
+        finalizedFiles.add(future.get(15, TimeUnit.SECONDS));
+      }
+
+      assertEquals(downloadCount, finalizedFiles.size());
+
+      Set<String> actualContents = new HashSet<>();
+
+      for (Path file : finalizedFiles) {
+        assertTrue(Files.exists(file));
+        actualContents.add(Files.readString(file));
+      }
+
+      assertEquals(downloadCount, actualContents.size());
+
+      for (int i = 0; i < downloadCount; i++) {
+        assertTrue(actualContents.contains("download-content-" + i));
+      }
+
+    } finally {
+      start.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   void finalizeDownloadDoesNotOverwriteExistingFile() throws Exception {
     LocalFileService service = createService();
     Path targetDir = dir.resolve("downloads");
@@ -91,6 +172,22 @@ class LocalFileServiceTest {
     assertNotEquals(existingFile, result);
     assertEquals("original content", Files.readString(existingFile));
     assertEquals("new content", Files.readString(result));
+  }
+
+  @Test
+  void fileChunkWriterDoesNotOverwriteExistingPartFile() throws Exception {
+    LocalFileService service = createService();
+
+    Path targetDir = dir.resolve("safe-part-files");
+    Path partFile = service.partFileFor(targetDir, "report.txt");
+
+    Files.writeString(partFile, "original content");
+
+    assertThrows(
+        FileAlreadyExistsException.class,
+        () -> new FileChunkWriter(partFile));
+
+    assertEquals("original content", Files.readString(partFile));
   }
 
   @Test
@@ -279,16 +376,17 @@ class LocalFileServiceTest {
   }
 
   @Test
-  void deletePartFileDoesNotDeleteFileOutsideDownloadDirectory() throws Exception {
+  void deletePartFileDeletesFileFromCustomDestinationDirectory() throws Exception {
     LocalFileService service = createService();
 
-    Path outsideFile = dir.resolve("outside.part");
-    Files.writeString(outsideFile, "important data");
+    Path customDir = dir.resolve("custom-downloads");
+    Path partFile = service.partFileFor(customDir, "custom.txt");
 
-    service.deletePartFile(outsideFile);
+    Files.writeString(partFile, "temporary data");
 
-    assertTrue(Files.exists(outsideFile));
-    assertEquals("important data", Files.readString(outsideFile));
+    service.deletePartFile(partFile);
+
+    assertFalse(Files.exists(partFile));
   }
 
   @Test
@@ -304,8 +402,9 @@ class LocalFileServiceTest {
 
     assertTrue(Files.exists(ordinaryFile));
   }
+
   @Test
-void finalizeDownloadDoesNotOverwriteExistingNumberedDuplicate() throws Exception {
+  void finalizeDownloadDoesNotOverwriteExistingNumberedDuplicate() throws Exception {
     LocalFileService service = createService();
     Path targetDir = dir.resolve("downloads");
     Files.createDirectories(targetDir);
@@ -322,7 +421,7 @@ void finalizeDownloadDoesNotOverwriteExistingNumberedDuplicate() throws Exceptio
     assertEquals("original", Files.readString(targetDir.resolve("hello.txt")));
     assertEquals("first duplicate", Files.readString(targetDir.resolve("hello (1).txt")));
     assertEquals("new content", Files.readString(result));
-}
+  }
 
   @Test
   void describeRejectsOversizedFile() throws Exception {

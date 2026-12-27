@@ -11,6 +11,10 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Real local filesystem implementation of FileService.
@@ -23,6 +27,8 @@ public class LocalFileService implements FileService {
     public LocalFileService(AppConfig config) {
         this.config = config;
     }
+
+    private static final ConcurrentHashMap<Path, ReentrantLock> FINALIZATION_LOCKS = new ConcurrentHashMap<>();
 
     @Override
     public FileMetadata describe(Path file, String transferId) throws IOException {
@@ -52,23 +58,27 @@ public class LocalFileService implements FileService {
         }
 
         try {
-            Path downloadDirectory = config.ensureDownloadDirExists().toRealPath();
             Path candidate = partFile.toAbsolutePath().normalize();
 
-            // Only allow temporary .part files.
-            if (!candidate.getFileName().toString().endsWith(".part")) {
+            if (candidate.getFileName() == null
+                    || !candidate.getFileName().toString().endsWith(".part")
+                    || Files.isSymbolicLink(candidate)) {
                 return;
             }
 
-            // Reject symbolic links.
-            if (Files.isSymbolicLink(candidate)) {
+            Path parent = candidate.getParent();
+
+            if (parent == null || !Files.isDirectory(parent)) {
                 return;
             }
 
-            // Ensure the file is directly inside the download directory.
-            Path safePath = ValidationUtils.requireInside(downloadDirectory, candidate);
+            // Resolve the real parent to prevent directory traversal
+            // through symbolic links.
+            Path realParent = parent.toRealPath();
+            Path safePath = realParent.resolve(candidate.getFileName());
 
-            if (!safePath.getParent().equals(downloadDirectory)) {
+            if (Files.isSymbolicLink(safePath)
+                    || !Files.isRegularFile(safePath, LinkOption.NOFOLLOW_LINKS)) {
                 return;
             }
 
@@ -138,7 +148,6 @@ public class LocalFileService implements FileService {
         }
 
         String safeName = ValidationUtils.sanitizeFileName(untrustedFileName);
-
         Path directory = Files.createDirectories(targetDir).toRealPath();
 
         if (!Files.isDirectory(directory) || !Files.isWritable(directory)) {
@@ -201,11 +210,44 @@ public class LocalFileService implements FileService {
             Path destination = directory.resolve(candidateName);
 
             try {
-                return Files.move(safePartFile, destination);
+                // Atomic, no-clobber publication: fails if destination exists.
+                Files.createLink(destination, safePartFile);
+
+                // Destination now references the complete file.
+                // Cleanup is best-effort because publication has succeeded.
+                try {
+                    Files.deleteIfExists(safePartFile);
+                } catch (IOException ignored) {
+                    // The published destination remains valid.
+                }
+
+                return destination;
+
             } catch (FileAlreadyExistsException ignored) {
-                // Destination already exists. Try the next numbered filename.
+                // Another download already claimed this name.
+                // Try the next numbered filename.
+
+            } catch (UnsupportedOperationException exception) {
+                // Hard links aren't supported by this filesystem.
+                return moveWithoutReplacement(safePartFile, destination);
+
+            } catch (IOException linkException) {
+                // Try a normal no-replacement move if hard-link creation fails.
+                try {
+                    return moveWithoutReplacement(safePartFile, destination);
+                } catch (FileAlreadyExistsException ignored) {
+                    // Destination was claimed concurrently. Try another name.
+                } catch (IOException moveException) {
+                    moveException.addSuppressed(linkException);
+                    throw moveException;
+                }
             }
         }
+    }
+
+    private Path moveWithoutReplacement(Path source, Path destination)
+            throws IOException {
+        return Files.move(source, destination);
     }
 
 }
