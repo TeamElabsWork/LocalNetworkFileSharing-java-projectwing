@@ -5,6 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fileshare.contracts.model.FileMetadata;
+import com.fileshare.contracts.protocol.ProtocolException;
+import com.fileshare.contracts.protocol.ProtocolMessage;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -38,6 +42,46 @@ class TcpConnectionTest {
     void shutDown() {
         client.close();
         server.close();
+    }
+
+    @Test
+    void exchangesControlMessagesBothWays() throws Exception {
+        ProtocolMessage request = ProtocolMessage.request(new FileMetadata("t-1", "a.txt", 3, "a".repeat(64)));
+        client.send(request);
+        assertEquals(request, server.receive());
+
+        ProtocolMessage reply = ProtocolMessage.accept("t-1");
+        server.send(reply);
+        assertEquals(reply, client.receive());
+    }
+
+    @Test
+    void controlDecoderDoesNotConsumeSurroundingRawBytes() throws Exception {
+        ProtocolMessage accept = ProtocolMessage.accept("t-1");
+        byte[] data = {1, 2, 3};
+        client.send(accept);
+        client.rawOutput().write(data);
+        client.rawOutput().flush();
+        client.send(accept);
+
+        assertEquals(accept, server.receive());
+        assertArrayEquals(data, server.rawInput().readNBytes(data.length));
+        assertEquals(accept, server.receive());
+    }
+
+    @Test
+    void malformedFrameClosesConnection() throws IOException {
+        client.rawOutput().write(new byte[] {0, 0, 0, 0});
+        client.rawOutput().flush();
+        assertThrows(ProtocolException.class, () -> server.receive());
+        assertTrue(server.isClosed());
+    }
+
+    @Test
+    void receiveFailsAfterPeerCloses() {
+        client.close();
+        assertThrows(EOFException.class, () -> server.receive());
+        assertTrue(server.isClosed());
     }
 
     @Test

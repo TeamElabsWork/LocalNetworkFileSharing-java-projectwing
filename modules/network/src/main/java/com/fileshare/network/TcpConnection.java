@@ -76,6 +76,9 @@ public class TcpConnection implements PeerConnection {
                 } else if (message.type() == com.fileshare.contracts.protocol.MessageType.TRANSFER_COMPLETE) {
                     socket.setSoTimeout(120_000); // integrity verification deadline
                 }
+            } catch (ProtocolException e) {
+                close();
+                throw new IOException("Cannot send invalid message", e);
             } catch (IOException e) {
                 close();
                 throw e;
