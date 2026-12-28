@@ -84,8 +84,84 @@ class LocalFileServiceTest {
     assertEquals("hello.txt", result.getFileName().toString());
     assertEquals("hello world", Files.readString(result));
     assertFalse(Files.exists(partFile));
+    service.confirmFinalizedDownload(result);
     try (var files = Files.list(targetDir)) {
       assertEquals(List.of(result), files.toList());
+    }
+  }
+
+  @Test
+  void rollbackFinalizedDownloadDeletesPublishedFile() throws Exception {
+    LocalFileService service = createService();
+    Path targetDir = dir.resolve("downloads");
+
+    Path partFile = service.partFileFor(targetDir, "hello.txt");
+    Files.writeString(
+        partFile,
+        "hello world",
+        StandardOpenOption.WRITE,
+        LinkOption.NOFOLLOW_LINKS);
+
+    Path finalizedFile = service.finalizeDownload(
+        partFile, targetDir, "hello.txt");
+
+    assertTrue(Files.exists(finalizedFile));
+
+    service.rollbackFinalizedDownload(finalizedFile);
+
+    assertFalse(Files.exists(finalizedFile));
+
+    try (var files = Files.list(targetDir)) {
+      assertEquals(0, files.count());
+    }
+  }
+
+  @Test
+  void rollbackFinalizedDownloadPreservesReplacementFile() throws Exception {
+    LocalFileService service = createService();
+    Path targetDir = dir.resolve("downloads");
+
+    Path partFile = service.partFileFor(targetDir, "hello.txt");
+    Files.writeString(
+        partFile,
+        "original download",
+        StandardOpenOption.WRITE,
+        LinkOption.NOFOLLOW_LINKS);
+
+    Path finalizedFile = service.finalizeDownload(
+        partFile, targetDir, "hello.txt");
+
+    Files.delete(finalizedFile);
+    Files.writeString(finalizedFile, "replacement content");
+
+    service.rollbackFinalizedDownload(finalizedFile);
+
+    assertTrue(Files.exists(finalizedFile));
+    assertEquals("replacement content", Files.readString(finalizedFile));
+  }
+
+  @Test
+  void confirmFinalizedDownloadKeepsPublishedFile() throws Exception {
+    LocalFileService service = createService();
+    Path targetDir = dir.resolve("downloads");
+
+    Path partFile = service.partFileFor(targetDir, "hello.txt");
+    Files.writeString(
+        partFile,
+        "verified download",
+        StandardOpenOption.WRITE,
+        LinkOption.NOFOLLOW_LINKS);
+
+    Path finalizedFile = service.finalizeDownload(
+        partFile, targetDir, "hello.txt");
+
+    service.confirmFinalizedDownload(finalizedFile);
+
+    assertTrue(Files.exists(finalizedFile));
+    assertEquals("verified download", Files.readString(finalizedFile));
+
+    try (var files = Files.list(targetDir)) {
+      assertEquals(List.of(finalizedFile), files.toList());
     }
   }
 

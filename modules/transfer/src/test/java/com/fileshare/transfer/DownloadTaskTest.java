@@ -137,6 +137,18 @@ class DownloadTaskTest {
     }
 
     @Override
+    public void rollbackFinalizedDownload(Path finalizedFile) throws IOException {
+      if (finalizedFile != null) {
+        Files.deleteIfExists(finalizedFile);
+      }
+    }
+
+    @Override
+    public void confirmFinalizedDownload(Path finalizedFile) {
+      // No ownership tracking is needed in this test implementation.
+    }
+
+    @Override
     public void deletePartFile(Path partFile) {
       try {
         Files.deleteIfExists(partFile);
@@ -329,9 +341,8 @@ class DownloadTaskTest {
 
     assertEquals(TransferStatus.FAILED, session.status());
 
-    // Finalization happened before acknowledgment, so the file remains.
-    assertTrue(Files.exists(dir.resolve("payload.bin")));
-    assertArrayEquals(data, Files.readAllBytes(dir.resolve("payload.bin")));
+    // Failed acknowledgment must roll back the published file.
+    assertFalse(Files.exists(dir.resolve("payload.bin")));
 
     assertFalse(Files.exists(files.lastPartFile));
     assertTrue(connection.sent.isEmpty());
@@ -364,17 +375,44 @@ class DownloadTaskTest {
 
     assertEquals(TransferStatus.FAILED, session.status());
 
-    // The file was finalized and the success acknowledgment was sent
-    // before the store rejected the COMPLETED transition.
-    assertTrue(Files.exists(dir.resolve("payload.bin")));
-    assertArrayEquals(data, Files.readAllBytes(dir.resolve("payload.bin")));
-
+    // Rejected completion must roll back the published file.
+    assertFalse(Files.exists(dir.resolve("payload.bin")));
     assertEquals(1, connection.sent.size());
     assertEquals(MessageType.HASH_RESULT, connection.sent.get(0).type());
     assertEquals("true", connection.sent.get(0).fields().get("ok"));
 
     assertTrue(connection.closed);
     assertFalse(Files.exists(files.lastPartFile));
+  }
+
+  @Test
+  void rejectedStartupTransitionMarksDownloadFailed() throws Exception {
+    byte[] data = "Download payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+
+    TestConnection connection = new TestConnection(data, session.transferId());
+    TestFileService files = new TestFileService();
+
+    InMemoryTransferStore rejectingStore = new InMemoryTransferStore() {
+      @Override
+      public boolean transition(
+          TransferSession transferSession,
+          TransferStatus newStatus) {
+
+        if (newStatus == TransferStatus.CONNECTING) {
+          return false;
+        }
+
+        return super.transition(transferSession, newStatus);
+      }
+    };
+
+    runTask(session, connection, files, rejectingStore);
+
+    assertEquals(TransferStatus.FAILED, session.status());
+    assertNull(files.lastPartFile);
+    assertTrue(connection.sent.isEmpty());
+    assertTrue(connection.closed);
   }
 
   @Test

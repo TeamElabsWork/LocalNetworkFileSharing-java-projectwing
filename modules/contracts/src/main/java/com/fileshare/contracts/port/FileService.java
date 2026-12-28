@@ -31,6 +31,21 @@ public interface FileService {
     Path finalizeDownload(Path partFile, Path targetDir, String untrustedFileName) throws IOException;
 
     /**
+     * Removes a finalized download if it is still owned by this service.
+     *
+     * @throws IOException if rollback cannot be completed safely
+     */
+    void rollbackFinalizedDownload(Path finalizedFile) throws IOException;
+
+    /**
+     * Confirms a finalized download and releases its temporary ownership
+     * tracking while keeping the published file.
+     *
+     * @throws IOException if ownership tracking cannot be released
+     */
+    void confirmFinalizedDownload(Path finalizedFile) throws IOException;
+
+    /**
      * Deletes a temporary .part file if it exists.
      * Implementations must never throw exceptions.
      */

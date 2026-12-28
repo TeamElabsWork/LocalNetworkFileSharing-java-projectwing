@@ -76,23 +76,25 @@ public class DownloadTask implements Runnable {
     public void run() {
 
         Path partFile = null;
-        boolean finalized = false;
+        Path finalizedFile = null;
+        boolean completed = false;
 
         try {
             if (!transitionToRunning()) {
+                if (!session.status().isTerminal()) {
+                    fail("Unable to start download: status transition was rejected");
+                }
                 return;
             }
 
             session.progress().start();
 
-            // Reserve a safe temporary file.
             partFile = files.partFileFor(
                     destinationDir,
                     session.file().fileName());
 
             MessageDigest digest = createSha256Digest();
 
-            // The .part file already exists. Do not create or follow symlinks.
             try (OutputStream output = java.nio.file.Files.newOutputStream(
                     partFile,
                     StandardOpenOption.WRITE,
@@ -108,7 +110,6 @@ public class DownloadTask implements Runnable {
                     checkCancellation();
 
                     int bytesToRead = (int) Math.min(buffer.length, remaining);
-
                     int bytesRead = input.read(buffer, 0, bytesToRead);
 
                     if (bytesRead == -1) {
@@ -116,7 +117,6 @@ public class DownloadTask implements Runnable {
                                 "Connection closed before all file bytes were received");
                     }
 
-                    // Handle streams that temporarily return zero bytes.
                     if (bytesRead == 0) {
                         int singleByte = input.read();
 
@@ -130,15 +130,9 @@ public class DownloadTask implements Runnable {
                         session.progress().add(1);
                         remaining--;
                     } else {
-
                         output.write(buffer, 0, bytesRead);
-
-                        // Incremental SHA-256 calculation.
                         digest.update(buffer, 0, bytesRead);
-
-                        // Update transfer progress after every chunk.
                         session.progress().add(bytesRead);
-
                         remaining -= bytesRead;
                     }
 
@@ -148,13 +142,14 @@ public class DownloadTask implements Runnable {
 
             checkCancellation();
 
-            // All expected bytes have arrived. Wait for sender confirmation.
             ProtocolMessage completion;
 
             try {
                 completion = connection.receive();
             } catch (com.fileshare.contracts.protocol.ProtocolException exception) {
-                throw new IOException("Failed to receive transfer completion message", exception);
+                throw new IOException(
+                        "Failed to receive transfer completion message",
+                        exception);
             }
 
             if (completion.type() == MessageType.CANCEL) {
@@ -174,7 +169,6 @@ public class DownloadTask implements Runnable {
                 throw new CancellationException("Transfer is no longer active");
             }
 
-            // Compare calculated SHA-256 with the sender's expected value.
             String calculatedHash = HexFormat.of().formatHex(digest.digest());
             String expectedHash = session.file().sha256();
 
@@ -193,26 +187,24 @@ public class DownloadTask implements Runnable {
 
             checkCancellation();
 
-            // Publish the file only after successful verification.
-            files.finalizeDownload(
+            // Publish the verified file and retain its ownership for rollback.
+            finalizedFile = files.finalizeDownload(
                     partFile,
                     destinationDir,
                     session.file().fileName());
 
-            finalized = true;
-
-            // Inform the sender that integrity verification succeeded.
             connection.send(
                     ProtocolMessage.hashResult(
                             session.transferId(),
                             true,
                             calculatedHash));
 
-            // Mark completed only after acknowledgment is sent successfully.
             if (!transitionTo(TransferStatus.COMPLETED)) {
                 throw new IllegalStateException(
                         "Failed to mark transfer as COMPLETED");
             }
+
+            completed = true;
 
         } catch (CancellationException exception) {
 
@@ -226,12 +218,31 @@ public class DownloadTask implements Runnable {
 
         } finally {
 
-            // Never leave an incomplete temporary file behind.
-            if (!finalized && partFile != null) {
-                files.deletePartFile(partFile);
-            }
+            try {
+                if (finalizedFile != null) {
 
-            connection.close();
+                    if (completed) {
+                        files.confirmFinalizedDownload(finalizedFile);
+                    } else {
+                        files.rollbackFinalizedDownload(finalizedFile);
+                    }
+
+                } else if (partFile != null) {
+                    files.deletePartFile(partFile);
+                }
+
+            } catch (IOException | RuntimeException cleanupException) {
+
+                session.setMessage(
+                        (session.message() == null ? "" : session.message() + "; ")
+                                + "File cleanup failed: "
+                                + cleanupException.getMessage());
+
+                publishProgress();
+
+            } finally {
+                connection.close();
+            }
         }
     }
 
@@ -332,14 +343,14 @@ public class DownloadTask implements Runnable {
 
     private void cancel() {
 
-    if (session.status().isTerminal()) {
-        return;
-    }
+        if (session.status().isTerminal()) {
+            return;
+        }
 
-    if (!transitionTo(TransferStatus.CANCELLED)) {
-        session.setMessage(
-                "Cancellation requested but status transition was rejected");
-        publishProgress();
+        if (!transitionTo(TransferStatus.CANCELLED)) {
+            session.setMessage(
+                    "Cancellation requested but status transition was rejected");
+            publishProgress();
+        }
     }
-}
 }
