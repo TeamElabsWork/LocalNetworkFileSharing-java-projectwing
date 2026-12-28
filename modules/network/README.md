@@ -44,5 +44,6 @@ set `backend.transport=tcp` in `config/pipeline.properties`. The default remains
 `loopback`.
 
 Automated integration tests verify acceptance and rejection using real TCP
-connections on the loopback interface. Verification between two physical
-laptops remains pending.
+connections on the loopback interface. The contributor also reported completing
+both decisions manually using two terminals on one laptop. Verification between
+two physical laptops remains pending.
