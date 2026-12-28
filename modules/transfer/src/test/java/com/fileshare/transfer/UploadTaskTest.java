@@ -200,6 +200,28 @@ class UploadTaskTest {
         assertTrue(connection.closed);
     }
 
+    @Test
+    void fallbackKeepsCancellationThatArrivesFirst() throws Exception {
+        InMemoryTransferStore racing = new InMemoryTransferStore() {
+            @Override
+            public boolean transition(TransferSession target, TransferStatus next) {
+                if (next == TransferStatus.FAILED) {
+                    super.transition(target, TransferStatus.CANCELLED);
+                }
+                return super.transition(target, next);
+            }
+        };
+        TransferSession session = session();
+        racing.register(session);
+        FileService broken = new FakeFiles(destination -> {
+            throw new AssertionError("boom");
+        });
+        UploadTask task = new UploadTask(session, new Fake(ok(session)), file(data), 4, racing, broken);
+
+        assertThrows(AssertionError.class, task::run);
+        assertEquals(TransferStatus.CANCELLED, session.status());
+    }
+
     private Path file(byte[] content) throws IOException {
         return Files.write(dir.resolve("f.bin"), content);
     }

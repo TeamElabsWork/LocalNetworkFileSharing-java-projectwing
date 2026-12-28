@@ -94,10 +94,23 @@ public class UploadTask implements Runnable {
         if (session.status().isTerminal()) {
             return;
         }
+        TransferStatus fallback =
+                Thread.currentThread().isInterrupted() ? TransferStatus.CANCELLED : TransferStatus.FAILED;
         if (session.message().isEmpty()) {
             session.setMessage("Upload failed: could not record the final status");
         }
-        session.setStatus(Thread.currentThread().isInterrupted() ? TransferStatus.CANCELLED : TransferStatus.FAILED);
+        if (store.transition(session, fallback)) {
+            return;
+        }
+        // Rejected: either another thread finished the session first, which must be kept, or the store does not
+        // accept it at all. The store validates under this same lock, so the check and the write are atomic.
+        synchronized (session) {
+            if (session.status().isTerminal()) {
+                return;
+            }
+            session.setStatus(fallback);
+        }
+        // Outside the lock: the store locks itself before the session.
         store.publish(session);
     }
 

@@ -73,7 +73,7 @@ class UploadDownloadLoopbackTest {
     }
 
     /** Test-only framing; transfer must not depend on the network module. */
-    private static final class SocketConnection implements PeerConnection {
+    static final class SocketConnection implements PeerConnection {
         private final Socket socket;
 
         SocketConnection(Socket socket) {
@@ -117,7 +117,7 @@ class UploadDownloadLoopbackTest {
     }
 
     /** Minimal file service; transfer must not depend on the file module. */
-    private static final class LocalFiles implements FileService {
+    static final class LocalFiles implements FileService {
         @Override public ChunkReader openChunkReader(Path file, int bufferSize) throws IOException {
             InputStream in = Files.newInputStream(file);
             return new ChunkReader() {
