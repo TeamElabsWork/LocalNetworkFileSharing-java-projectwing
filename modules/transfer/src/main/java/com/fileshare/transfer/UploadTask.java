@@ -4,6 +4,7 @@ import com.fileshare.contracts.model.TransferSession;
 import com.fileshare.contracts.model.TransferStatus;
 import com.fileshare.contracts.port.FileService;
 import com.fileshare.contracts.port.PeerConnection;
+import com.fileshare.contracts.port.TransferListener;
 import com.fileshare.contracts.port.TransferStore;
 import com.fileshare.contracts.protocol.MessageType;
 import com.fileshare.contracts.protocol.ProtocolException;
@@ -22,6 +23,9 @@ import java.util.Objects;
 /**
  * Sender side after TRANSFER_ACCEPT: reads the file in chunks, writes them to the connection, updates
  * TransferProgress, sends TRANSFER_COMPLETE and waits for HASH_RESULT.
+ *
+ * <p>Cancel by moving the session to CANCELLED through the {@link TransferStore}: the task then closes the connection,
+ * which also unblocks a pending socket read or write. An interrupt is only noticed between blocking calls.
  */
 public class UploadTask implements Runnable {
 
@@ -32,6 +36,9 @@ public class UploadTask implements Runnable {
     private final TransferStore store;
     private final FileService fileService;
 
+    /**
+     * @param fileService used to read {@code file} in chunks
+     */
     public UploadTask(TransferSession session, PeerConnection connection, Path file, int bufferSize,
                       TransferStore store, FileService fileService) {
         this.session = Objects.requireNonNull(session, "session");
@@ -47,22 +54,37 @@ public class UploadTask implements Runnable {
 
     @Override
     public void run() {
+        TransferListener closeOnCancel = changed -> {
+            if (changed.transferId().equals(session.transferId()) && changed.status() == TransferStatus.CANCELLED) {
+                connection.close();
+            }
+        };
+        store.addListener(closeOnCancel);
         try (connection) {
+            checkCancelled();
             if (session.status() == TransferStatus.PENDING) {
                 moveTo(TransferStatus.CONNECTING);
             }
             sendFile();
             moveTo(TransferStatus.VERIFYING);
+            checkCancelled();
             connection.send(ProtocolMessage.of(MessageType.TRANSFER_COMPLETE, session.transferId()));
+            checkCancelled();
             checkResult(connection.receive());
+            checkCancelled();
             moveTo(TransferStatus.COMPLETED);
         } catch (IOException | ProtocolException | RuntimeException e) {
-            if (Thread.currentThread().isInterrupted() || session.status() == TransferStatus.CANCELLED) {
-                store.transition(session, TransferStatus.CANCELLED);
-            } else if (!session.status().isTerminal()) {
-                session.setMessage("Upload failed: " + e.getMessage());
-                store.transition(session, TransferStatus.FAILED);
+            boolean cancelled = Thread.currentThread().isInterrupted() || session.status() == TransferStatus.CANCELLED;
+            if (!session.status().isTerminal()) {
+                if (cancelled) {
+                    store.transition(session, TransferStatus.CANCELLED);
+                } else {
+                    session.setMessage("Upload failed: " + e.getMessage());
+                    store.transition(session, TransferStatus.FAILED);
+                }
             }
+        } finally {
+            store.removeListener(closeOnCancel);
         }
     }
 
@@ -81,8 +103,12 @@ public class UploadTask implements Runnable {
             while (remaining > 0) {
                 checkCancelled();
                 int read = reader.read(buffer);
+                checkCancelled();
                 if (read < 0) {
                     throw new IOException("File shrank during transfer");
+                }
+                if (read == 0) {
+                    throw new IOException("File read made no progress");
                 }
                 if (read > remaining) {
                     throw new IOException("File grew during transfer");
