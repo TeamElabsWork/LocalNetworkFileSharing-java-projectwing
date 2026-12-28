@@ -43,5 +43,6 @@ The standalone demo uses TCP directly. To select TCP for the full application,
 set `backend.transport=tcp` in `config/pipeline.properties`. The default remains
 `loopback`.
 
-Local verification covered both acceptance and rejection over loopback TCP.
-Verification between two physical laptops remains pending.
+Automated integration tests verify acceptance and rejection using real TCP
+connections on the loopback interface. Verification between two physical
+laptops remains pending.

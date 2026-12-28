@@ -24,6 +24,11 @@ public final class HandshakeDemo {
     private HandshakeDemo() {}
 
     public static void main(String[] args) {
+        int status = run(args);
+        if (status != 0) System.exit(status);
+    }
+
+    static int run(String[] args) {
         try {
             if (args.length >= 1 && args[0].equals("listen") && args.length <= 2) {
                 int port = args.length == 2 ? parsePort(args[1]) : AppConfig.DEFAULT_TCP_PORT;
@@ -43,11 +48,13 @@ public final class HandshakeDemo {
                 }
             } else {
                 usage();
+                return 2;
             }
         } catch (IOException | ProtocolException | IllegalArgumentException exception) {
             System.err.println("Handshake failed: " + exception.getMessage());
-            System.exit(1);
+            return exception instanceof IllegalArgumentException ? 2 : 1;
         }
+        return 0;
     }
 
     private static int parsePort(String value) {

@@ -11,7 +11,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.io.StringReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HandshakeDemoTest {
@@ -56,5 +61,43 @@ class HandshakeDemoTest {
         }
         assertThrows(ProtocolException.class, () -> HandshakeDemo.send(
                 new Connection(ProtocolMessage.accept("other")), FILE, System.out));
+    }
+
+    @Test
+    @Timeout(15)
+    void exchangesBothDecisionsOverRealTcp() throws Exception {
+        InetAddress loopback = InetAddress.getLoopbackAddress();
+        for (String answer : new String[]{"y", "n"}) {
+            try (ServerSocket listener = new ServerSocket(0, 1, loopback)) {
+                listener.setSoTimeout(5000);
+                ByteArrayOutputStream serverOutput = new ByteArrayOutputStream();
+                CompletableFuture<Void> server = CompletableFuture.runAsync(() -> {
+                    try (TcpConnection connection = TcpConnection.accept(listener.accept())) {
+                        connection.setReadTimeout(5000);
+                        HandshakeDemo.listen(connection, new BufferedReader(new StringReader(answer)),
+                                new PrintStream(serverOutput));
+                    } catch (Exception exception) {
+                        throw new java.util.concurrent.CompletionException(exception);
+                    }
+                });
+                ByteArrayOutputStream clientOutput = new ByteArrayOutputStream();
+                try (TcpConnection client = TcpConnection.connect(loopback, listener.getLocalPort(), 5000)) {
+                    HandshakeDemo.send(client, FILE, new PrintStream(clientOutput));
+                }
+                server.get(5, TimeUnit.SECONDS);
+                String decision = answer.equals("y") ? "TRANSFER_ACCEPT" : "TRANSFER_REJECT";
+                assertTrue(clientOutput.toString().contains("Received: ProtocolMessage[type=" + decision));
+                assertTrue(serverOutput.toString().contains("Sent: ProtocolMessage[type=" + decision));
+                assertTrue(serverOutput.toString().contains("Received: ProtocolMessage[type=TRANSFER_REQUEST"));
+            }
+        }
+    }
+
+    @Test
+    void invalidCliArgumentsReturnNonzeroStatus() {
+        assertEquals(2, HandshakeDemo.run(new String[]{}));
+        assertEquals(2, HandshakeDemo.run(new String[]{"send", "127.0.0.1"}));
+        assertEquals(2, HandshakeDemo.run(new String[]{"listen", "0"}));
+        assertEquals(2, HandshakeDemo.run(new String[]{"send", "127.0.0.1", "abc"}));
     }
 }
