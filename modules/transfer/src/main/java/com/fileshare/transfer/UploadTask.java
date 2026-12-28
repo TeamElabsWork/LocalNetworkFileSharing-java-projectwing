@@ -85,7 +85,20 @@ public class UploadTask implements Runnable {
             }
         } finally {
             store.removeListener(closeOnCancel);
+            ensureTerminal();
         }
+    }
+
+    /** Last resort when the store rejected the final transition, or an Error ended the upload. */
+    private void ensureTerminal() {
+        if (session.status().isTerminal()) {
+            return;
+        }
+        if (session.message().isEmpty()) {
+            session.setMessage("Upload failed: could not record the final status");
+        }
+        session.setStatus(Thread.currentThread().isInterrupted() ? TransferStatus.CANCELLED : TransferStatus.FAILED);
+        store.publish(session);
     }
 
     private void sendFile() throws IOException {

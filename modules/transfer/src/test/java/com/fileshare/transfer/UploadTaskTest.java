@@ -3,6 +3,7 @@ package com.fileshare.transfer;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fileshare.contracts.model.FileMetadata;
@@ -171,6 +172,32 @@ class UploadTaskTest {
 
         assertFalse(upload.isAlive());
         assertEquals(TransferStatus.CANCELLED, session.status());
+    }
+
+    @Test
+    void reachesTerminalStateWhenStoreRejectsEveryTransition() throws Exception {
+        TransferSession session = session();
+        Fake connection = new Fake(ok(session));
+        // A store that never registered the session rejects all of its transitions.
+        new UploadTask(session, connection, file(data), 4, new InMemoryTransferStore(), files).run();
+
+        assertEquals(TransferStatus.FAILED, session.status());
+        assertEquals(0, connection.bytes.size());
+        assertTrue(connection.closed);
+    }
+
+    @Test
+    void reachesTerminalStateWhenReaderThrowsError() throws Exception {
+        TransferSession session = session();
+        Fake connection = new Fake(ok(session));
+        FileService broken = new FakeFiles(destination -> {
+            throw new AssertionError("boom");
+        });
+        UploadTask task = new UploadTask(session, connection, file(data), 4, store, broken);
+
+        assertThrows(AssertionError.class, task::run);
+        assertEquals(TransferStatus.FAILED, session.status());
+        assertTrue(connection.closed);
     }
 
     private Path file(byte[] content) throws IOException {
