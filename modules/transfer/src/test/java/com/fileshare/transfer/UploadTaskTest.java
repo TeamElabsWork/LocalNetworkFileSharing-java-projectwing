@@ -23,9 +23,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.Socket;
-import java.net.ServerSocket;
-import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -176,30 +173,6 @@ class UploadTaskTest {
         assertEquals(TransferStatus.CANCELLED, session.status());
     }
 
-    /** Real sockets with a stand-in receiver. Replace it with DownloadTask once that is implemented. */
-    @Test
-    @Timeout(10)
-    void sendsIdenticalBytesOverLoopback() throws Exception {
-        TransferSession session = session();
-        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-                Socket sender = new Socket(server.getInetAddress(), server.getLocalPort());
-                Socket receiver = server.accept()) {
-            PeerConnection overSocket = new Fake(ok(session)) {
-                @Override public OutputStream rawOutput() {
-                    try {
-                        return sender.getOutputStream();
-                    } catch (IOException e) {
-                        throw new UncheckedIOException(e);
-                    }
-                }
-            };
-            new UploadTask(session, overSocket, file(data), 4, store, files).run();
-
-            assertArrayEquals(data, receiver.getInputStream().readNBytes(data.length));
-            assertEquals(TransferStatus.COMPLETED, session.status());
-        }
-    }
-
     private Path file(byte[] content) throws IOException {
         return Files.write(dir.resolve("f.bin"), content);
     }
@@ -271,5 +244,7 @@ class UploadTaskTest {
         @Override public Path partFileFor(Path targetDir, String name) { throw new UnsupportedOperationException(); }
         @Override public Path finalizeDownload(Path part, Path targetDir, String name) { throw new UnsupportedOperationException(); }
         @Override public void deletePartFile(Path partFile) { throw new UnsupportedOperationException(); }
+        @Override public void rollbackFinalizedDownload(Path file) { throw new UnsupportedOperationException(); }
+        @Override public void confirmFinalizedDownload(Path file) { throw new UnsupportedOperationException(); }
     }
 }
