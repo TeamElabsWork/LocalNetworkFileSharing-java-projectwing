@@ -201,14 +201,18 @@ public class DownloadTask implements Runnable {
 
             finalized = true;
 
-            transitionTo(TransferStatus.COMPLETED);
-
             // Inform the sender that integrity verification succeeded.
             connection.send(
                     ProtocolMessage.hashResult(
                             session.transferId(),
                             true,
                             calculatedHash));
+
+            // Mark completed only after acknowledgment is sent successfully.
+            if (!transitionTo(TransferStatus.COMPLETED)) {
+                throw new IllegalStateException(
+                        "Failed to mark transfer as COMPLETED");
+            }
 
         } catch (CancellationException exception) {
 
@@ -282,17 +286,18 @@ public class DownloadTask implements Runnable {
         return store.transition(session, TransferStatus.VERIFYING);
     }
 
-    private void transitionTo(TransferStatus status) {
+    private boolean transitionTo(TransferStatus status) {
 
         if (session.status().isTerminal()) {
-            return;
+            return session.status() == status;
         }
 
         if (store == null) {
             session.setStatus(status);
-        } else {
-            store.transition(session, status);
+            return true;
         }
+
+        return store.transition(session, status);
     }
 
     private void publishProgress() {
@@ -319,15 +324,22 @@ public class DownloadTask implements Runnable {
 
         session.setMessage(reason);
 
-        transitionTo(TransferStatus.FAILED);
+        if (!transitionTo(TransferStatus.FAILED)) {
+            // Preserve the store's state instead of forcing an invalid transition.
+            publishProgress();
+        }
     }
 
     private void cancel() {
 
-        if (session.status().isTerminal()) {
-            return;
-        }
-
-        transitionTo(TransferStatus.CANCELLED);
+    if (session.status().isTerminal()) {
+        return;
     }
+
+    if (!transitionTo(TransferStatus.CANCELLED)) {
+        session.setMessage(
+                "Cancellation requested but status transition was rejected");
+        publishProgress();
+    }
+}
 }

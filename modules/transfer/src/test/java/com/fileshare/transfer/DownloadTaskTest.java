@@ -54,14 +54,23 @@ class DownloadTaskTest {
     private final ProtocolMessage completion;
     private final List<ProtocolMessage> sent = new ArrayList<>();
     private boolean closed;
+    private boolean failOnSend;
 
     TestConnection(byte[] data, String transferId) {
+      this(data, ProtocolMessage.complete(transferId));
+    }
+
+    TestConnection(byte[] data, ProtocolMessage completion) {
       this.input = new ByteArrayInputStream(data);
-      this.completion = ProtocolMessage.complete(transferId);
+      this.completion = completion;
     }
 
     @Override
-    public void send(ProtocolMessage message) {
+    public void send(ProtocolMessage message) throws IOException {
+      if (failOnSend) {
+        throw new IOException("Simulated acknowledgment failure");
+      }
+
       sent.add(message);
     }
 
@@ -94,6 +103,7 @@ class DownloadTaskTest {
   private static class TestFileService implements FileService {
 
     private Path lastPartFile;
+    private boolean failFinalize;
 
     @Override
     public FileMetadata describe(Path file, String id) throws IOException {
@@ -117,6 +127,9 @@ class DownloadTaskTest {
         Path partFile,
         Path targetDir,
         String fileName) throws IOException {
+      if (failFinalize) {
+        throw new IOException("Simulated finalization failure");
+      }
 
       return Files.move(
           partFile,
@@ -226,6 +239,142 @@ class DownloadTaskTest {
 
     assertTrue(connection.sent.isEmpty());
     assertTrue(connection.closed);
+  }
+
+  @Test
+  void invalidCompletionMessageFailsAndDeletesPartFile() throws Exception {
+    byte[] data = "Download payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+
+    TestConnection connection = new TestConnection(
+        data,
+        ProtocolMessage.of(MessageType.TRANSFER_ACCEPT, session.transferId()));
+
+    TestFileService files = new TestFileService();
+
+    runTask(session, connection, files, new InMemoryTransferStore());
+
+    assertEquals(TransferStatus.FAILED, session.status());
+    assertFalse(Files.exists(dir.resolve("payload.bin")));
+    assertFalse(Files.exists(files.lastPartFile));
+    assertTrue(connection.sent.isEmpty());
+    assertTrue(connection.closed);
+  }
+
+  @Test
+  void cancellationDuringDownloadDeletesPartFile() throws Exception {
+    byte[] data = "Download payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+
+    InputStream cancellingInput = new ByteArrayInputStream(data) {
+      @Override
+      public synchronized int read(byte[] buffer, int offset, int length) {
+        int bytesRead = super.read(buffer, offset, length);
+
+        if (bytesRead > 0) {
+          session.setStatus(TransferStatus.CANCELLED);
+        }
+
+        return bytesRead;
+      }
+    };
+
+    TestConnection connection = new TestConnection(data, session.transferId()) {
+      @Override
+      public InputStream rawInput() {
+        return cancellingInput;
+      }
+    };
+
+    TestFileService files = new TestFileService();
+
+    runTask(session, connection, files, new InMemoryTransferStore());
+
+    assertEquals(TransferStatus.CANCELLED, session.status());
+    assertFalse(Files.exists(dir.resolve("payload.bin")));
+    assertFalse(Files.exists(files.lastPartFile));
+    assertTrue(connection.sent.isEmpty());
+    assertTrue(connection.closed);
+  }
+
+  @Test
+  void finalizationFailureFailsAndDeletesPartFile() throws Exception {
+    byte[] data = "Download payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+
+    TestConnection connection = new TestConnection(data, session.transferId());
+    TestFileService files = new TestFileService();
+    files.failFinalize = true;
+
+    runTask(session, connection, files, new InMemoryTransferStore());
+
+    assertEquals(TransferStatus.FAILED, session.status());
+    assertFalse(Files.exists(dir.resolve("payload.bin")));
+    assertFalse(Files.exists(files.lastPartFile));
+    assertTrue(connection.sent.isEmpty());
+    assertTrue(connection.closed);
+  }
+
+  @Test
+  void acknowledgmentFailureDoesNotMarkDownloadCompleted() throws Exception {
+    byte[] data = "Download payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+
+    TestConnection connection = new TestConnection(data, session.transferId());
+    connection.failOnSend = true;
+
+    TestFileService files = new TestFileService();
+
+    runTask(session, connection, files, new InMemoryTransferStore());
+
+    assertEquals(TransferStatus.FAILED, session.status());
+
+    // Finalization happened before acknowledgment, so the file remains.
+    assertTrue(Files.exists(dir.resolve("payload.bin")));
+    assertArrayEquals(data, Files.readAllBytes(dir.resolve("payload.bin")));
+
+    assertFalse(Files.exists(files.lastPartFile));
+    assertTrue(connection.sent.isEmpty());
+    assertTrue(connection.closed);
+  }
+
+  @Test
+  void rejectedCompletionTransitionMarksDownloadFailed() throws Exception {
+    byte[] data = "Download payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+
+    TestConnection connection = new TestConnection(data, session.transferId());
+    TestFileService files = new TestFileService();
+
+    InMemoryTransferStore rejectingStore = new InMemoryTransferStore() {
+      @Override
+      public boolean transition(
+          TransferSession transferSession,
+          TransferStatus newStatus) {
+
+        if (newStatus == TransferStatus.COMPLETED) {
+          return false;
+        }
+
+        return super.transition(transferSession, newStatus);
+      }
+    };
+
+    runTask(session, connection, files, rejectingStore);
+
+    assertEquals(TransferStatus.FAILED, session.status());
+
+    // The file was finalized and the success acknowledgment was sent
+    // before the store rejected the COMPLETED transition.
+    assertTrue(Files.exists(dir.resolve("payload.bin")));
+    assertArrayEquals(data, Files.readAllBytes(dir.resolve("payload.bin")));
+
+    assertEquals(1, connection.sent.size());
+    assertEquals(MessageType.HASH_RESULT, connection.sent.get(0).type());
+    assertEquals("true", connection.sent.get(0).fields().get("ok"));
+
+    assertTrue(connection.closed);
+    assertFalse(Files.exists(files.lastPartFile));
   }
 
   @Test
