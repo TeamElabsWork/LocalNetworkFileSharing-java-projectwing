@@ -104,6 +104,9 @@ class DownloadTaskTest {
 
     private Path lastPartFile;
     private boolean failFinalize;
+    private int confirmationFailuresRemaining;
+    private int confirmationAttempts;
+    private int rollbackAttempts;
 
     @Override
     public FileMetadata describe(Path file, String id) throws IOException {
@@ -138,14 +141,19 @@ class DownloadTaskTest {
 
     @Override
     public void rollbackFinalizedDownload(Path finalizedFile) throws IOException {
+      rollbackAttempts++;
       if (finalizedFile != null) {
         Files.deleteIfExists(finalizedFile);
       }
     }
 
     @Override
-    public void confirmFinalizedDownload(Path finalizedFile) {
-      // No ownership tracking is needed in this test implementation.
+    public void confirmFinalizedDownload(Path finalizedFile) throws IOException {
+      confirmationAttempts++;
+      if (confirmationFailuresRemaining > 0) {
+        confirmationFailuresRemaining--;
+        throw new IOException("Simulated ownership cleanup failure");
+      }
     }
 
     @Override
@@ -201,6 +209,56 @@ class DownloadTaskTest {
 
     assertTrue(connection.closed);
     assertFalse(Files.exists(files.lastPartFile));
+  }
+
+  @Test
+  void confirmationFailureIsReportedAndRetriedWithoutRollingBack() throws Exception {
+    byte[] data = "Verified payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+    TestConnection connection = new TestConnection(data, session.transferId());
+    TestFileService files = new TestFileService();
+    files.confirmationFailuresRemaining = 1;
+
+    runTask(session, connection, files, new InMemoryTransferStore());
+
+    assertEquals(TransferStatus.COMPLETED, session.status());
+    assertEquals(2, files.confirmationAttempts);
+    assertEquals(0, files.rollbackAttempts);
+    assertTrue(session.message().orElseThrow().contains("Simulated ownership cleanup failure"));
+    assertTrue(session.message().orElseThrow().contains("retry succeeded"));
+    assertArrayEquals(data, Files.readAllBytes(dir.resolve("payload.bin")));
+    assertFalse(Files.exists(files.lastPartFile));
+    assertEquals(1, connection.sent.size());
+    assertEquals("true", connection.sent.get(0).fields().get("ok"));
+    assertTrue(connection.closed);
+  }
+
+  @Test
+  void persistentConfirmationFailureReportsPathAndAllowsLaterRetry() throws Exception {
+    byte[] data = "Verified payload".getBytes();
+    TransferSession session = createSession(data, sha256(data));
+    TestConnection connection = new TestConnection(data, session.transferId());
+    TestFileService files = new TestFileService();
+    files.confirmationFailuresRemaining = 2;
+
+    runTask(session, connection, files, new InMemoryTransferStore());
+
+    Path finalizedFile = dir.resolve("payload.bin");
+    assertEquals(TransferStatus.COMPLETED, session.status());
+    assertEquals(2, files.confirmationAttempts);
+    assertEquals(0, files.rollbackAttempts);
+    assertTrue(session.message().orElseThrow().contains("File cleanup failed"));
+    assertTrue(session.message().orElseThrow().contains("Simulated ownership cleanup failure"));
+    assertTrue(session.message().orElseThrow().contains(finalizedFile.toString()));
+    assertArrayEquals(data, Files.readAllBytes(finalizedFile));
+    assertFalse(Files.exists(files.lastPartFile));
+    assertEquals(1, connection.sent.size());
+    assertEquals("true", connection.sent.get(0).fields().get("ok"));
+    assertTrue(connection.closed);
+
+    files.confirmFinalizedDownload(finalizedFile);
+    assertEquals(3, files.confirmationAttempts);
+    assertArrayEquals(data, Files.readAllBytes(finalizedFile));
   }
 
   @Test

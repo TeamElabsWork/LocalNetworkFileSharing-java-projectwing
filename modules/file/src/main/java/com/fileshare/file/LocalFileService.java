@@ -115,17 +115,7 @@ public class LocalFileService implements FileService {
                 Files.deleteIfExists(candidate);
             }
 
-            // Keep tracking if reference deletion fails, so cleanup can be retried.
-            Files.deleteIfExists(reference);
-            ownedFinalizedFiles.remove(candidate, reference);
-
-            // An empty ownership directory is cleanup-only; it must not invalidate
-            // rollback.
-            try {
-                Files.deleteIfExists(reference.getParent());
-            } catch (java.nio.file.DirectoryNotEmptyException ignored) {
-                // Another entry remains; leave the directory in place.
-            }
+            releaseFinalizedOwnership(candidate, reference);
         } catch (IOException | SecurityException exception) {
             throw new IOException("Unable to safely roll back finalized download", exception);
         }
@@ -146,17 +136,19 @@ public class LocalFileService implements FileService {
 
         try {
             // Keep the published file, but release the private ownership reference.
-            Files.deleteIfExists(reference);
-            ownedFinalizedFiles.remove(candidate, reference);
-
-            try {
-                Files.deleteIfExists(reference.getParent());
-            } catch (java.nio.file.DirectoryNotEmptyException ignored) {
-                // Another entry remains; leave the directory in place.
-            }
+            releaseFinalizedOwnership(candidate, reference);
         } catch (IOException | SecurityException exception) {
             throw new IOException("Unable to release finalized download ownership", exception);
         }
+    }
+
+    private void releaseFinalizedOwnership(Path candidate, Path reference) throws IOException {
+        // Both deletions must succeed before forgetting this download. If the
+        // directory deletion fails after the link is gone, a retry can still
+        // find the directory and delete it without touching the published file.
+        Files.deleteIfExists(reference);
+        Files.deleteIfExists(reference.getParent());
+        ownedFinalizedFiles.remove(candidate, reference);
     }
 
     @Override
@@ -290,6 +282,11 @@ public class LocalFileService implements FileService {
             }
 
             Path destination = directory.resolve(candidateName);
+
+            // A removed destination may still have pending ownership cleanup.
+            if (ownedFinalizedFiles.containsKey(destination)) {
+                continue;
+            }
 
             try {
                 // Atomically publish without replacing an existing destination.

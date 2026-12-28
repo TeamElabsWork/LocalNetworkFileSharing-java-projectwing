@@ -222,7 +222,7 @@ public class DownloadTask implements Runnable {
                 if (finalizedFile != null) {
 
                     if (completed) {
-                        files.confirmFinalizedDownload(finalizedFile);
+                        confirmCompletedDownload(finalizedFile);
                     } else {
                         files.rollbackFinalizedDownload(finalizedFile);
                     }
@@ -234,7 +234,7 @@ public class DownloadTask implements Runnable {
             } catch (IOException | RuntimeException cleanupException) {
 
                 session.setMessage(
-                        (session.message() == null ? "" : session.message() + "; ")
+                        session.message().map(message -> message + "; ").orElse("")
                                 + "File cleanup failed: "
                                 + cleanupException.getMessage());
 
@@ -243,6 +243,32 @@ public class DownloadTask implements Runnable {
             } finally {
                 connection.close();
             }
+        }
+    }
+
+    private void confirmCompletedDownload(Path finalizedFile) throws IOException {
+        try {
+            files.confirmFinalizedDownload(finalizedFile);
+        } catch (IOException firstFailure) {
+            // Acknowledgment and completion succeeded. Never roll back verified
+            // data just because its private ownership cleanup failed.
+            try {
+                files.confirmFinalizedDownload(finalizedFile);
+            } catch (IOException retryFailure) {
+                IOException failure = new IOException(
+                        "Confirmation failed for " + finalizedFile
+                                + " after retry: " + retryFailure.getMessage()
+                                + ". Retry confirmation using the same file service and path.",
+                        retryFailure);
+                failure.addSuppressed(firstFailure);
+                throw failure;
+            }
+
+            session.setMessage(
+                    session.message().map(message -> message + "; ").orElse("")
+                            + "File cleanup initially failed for " + finalizedFile
+                            + ": " + firstFailure.getMessage() + "; retry succeeded");
+            publishProgress();
         }
     }
 
