@@ -2,6 +2,8 @@ package com.fileshare.transfer;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fileshare.contracts.config.AppConfig;
 import com.fileshare.contracts.model.FileMetadata;
@@ -13,6 +15,7 @@ import com.fileshare.contracts.port.FileService;
 import com.fileshare.contracts.port.PeerConnection;
 import com.fileshare.contracts.port.TaskRunner;
 import com.fileshare.contracts.port.TransferTransport;
+import com.fileshare.contracts.protocol.ProtocolMessage;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -51,6 +54,11 @@ class NetworkTransferEngineTest {
     private Path source;
     private Peer peer;
     private byte[] data;
+    /** When set, the sender's describe() waits for this. */
+    private volatile CountDownLatch describeGate;
+    /** When set, the sender's file reader waits for this after its first chunk. */
+    private volatile CountDownLatch readGate;
+    private volatile int receiverSoTimeoutMs;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -112,11 +120,10 @@ class NetworkTransferEngineTest {
     @Test
     void cancelWhileAwaitingApprovalCancelsBothSides() throws Exception {
         CountDownLatch asked = new CountDownLatch(1);
-        CountDownLatch answer = new CountDownLatch(1);
         receiver.setIncomingRequestHandler((file, from) -> {
             asked.countDown();
             try {
-                answer.await();
+                new CountDownLatch(1).await();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -126,10 +133,8 @@ class NetworkTransferEngineTest {
         asked.await();
 
         sender.cancel(session.transferId());
-        sleep(100);
-        answer.countDown();
 
-        await(session, sendStore);
+        // The user never answers: the receiver has to notice the CANCEL by itself.
         TransferSession received = receiveStore.all().get(0);
         await(received, receiveStore);
         assertEquals(TransferStatus.CANCELLED, session.status());
@@ -144,6 +149,128 @@ class NetworkTransferEngineTest {
 
         await(session, sendStore);
         assertEquals(TransferStatus.FAILED, session.status());
+    }
+
+    @Test
+    void sendReturnsBeforeTheFileIsHashed() throws Exception {
+        receiver.setIncomingRequestHandler((file, from) -> ApprovalDecision.accept(dir.resolve("in")));
+        describeGate = new CountDownLatch(1);
+
+        TransferSession session = sender.send(peer, source);
+        boolean finishedEarly = session.status().isTerminal();
+        describeGate.countDown();
+
+        await(session, sendStore);
+        assertFalse(finishedEarly);
+        assertEquals(TransferStatus.COMPLETED, session.status());
+    }
+
+    @Test
+    void senderCancelDuringDownloadLeavesNoPartFile() throws Exception {
+        TransferSession session = startAndPauseMidTransfer();
+
+        sender.cancel(session.transferId());
+
+        TransferSession received = receiveStore.all().get(0);
+        await(received, receiveStore);
+        assertEquals(TransferStatus.CANCELLED, session.status());
+        assertEquals(TransferStatus.FAILED, received.status());
+        assertEmpty(dir.resolve("in"));
+    }
+
+    @Test
+    void receiverCancelDuringDownloadLeavesNoPartFile() throws Exception {
+        TransferSession session = startAndPauseMidTransfer();
+        TransferSession received = receiveStore.all().get(0);
+
+        receiver.cancel(received.transferId());
+        assertEmpty(dir.resolve("in"));
+        readGate.countDown();
+
+        await(session, sendStore);
+        assertEquals(TransferStatus.CANCELLED, received.status());
+        assertEquals(TransferStatus.FAILED, session.status());
+    }
+
+    @Test
+    void senderDisconnectWhileAwaitingApprovalFails() throws Exception {
+        CountDownLatch asked = new CountDownLatch(1);
+        receiver.setIncomingRequestHandler((file, from) -> {
+            asked.countDown();
+            sleep(10_000);
+            return ApprovalDecision.accept(dir.resolve("in"));
+        });
+        Socket socket = new Socket(peer.address(), peer.tcpPort());
+        new UploadDownloadLoopbackTest.SocketConnection(socket)
+                .send(ProtocolMessage.request(new FileMetadata("gone", "a.bin", 10, "a".repeat(64))));
+        asked.await();
+
+        socket.close();
+
+        TransferSession received = receiveStore.all().get(0);
+        await(received, receiveStore);
+        assertEquals(TransferStatus.FAILED, received.status());
+    }
+
+    @Test
+    void slowApprovalSurvivesSocketReadTimeouts() throws Exception {
+        receiverSoTimeoutMs = 100;
+        receiver.setIncomingRequestHandler((file, from) -> {
+            sleep(500);
+            return ApprovalDecision.accept(dir.resolve("in"));
+        });
+
+        TransferSession session = sender.send(peer, source);
+
+        await(session, sendStore);
+        assertEquals(TransferStatus.COMPLETED, session.status());
+        assertArrayEquals(data, Files.readAllBytes(dir.resolve("in").resolve("source.bin")));
+    }
+
+    @Test
+    void transfersEmptyFile() throws Exception {
+        receiver.setIncomingRequestHandler((file, from) -> ApprovalDecision.accept(dir.resolve("in")));
+        Path empty = Files.createFile(dir.resolve("empty.bin"));
+
+        TransferSession session = sender.send(peer, empty);
+
+        await(session, sendStore);
+        assertEquals(TransferStatus.COMPLETED, session.status());
+        assertEquals(0, Files.size(dir.resolve("in").resolve("empty.bin")));
+    }
+
+    private TransferSession startAndPauseMidTransfer() throws Exception {
+        receiver.setIncomingRequestHandler((file, from) -> ApprovalDecision.accept(dir.resolve("in")));
+        readGate = new CountDownLatch(1);
+        TransferSession session = sender.send(peer, source);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while ((receiveStore.all().isEmpty() || receiveStore.all().get(0).progress().transferredBytes() == 0)
+                && System.nanoTime() < deadline) {
+            sleep(10);
+        }
+        assertTrue(receiveStore.all().get(0).progress().transferredBytes() > 0);
+        return session;
+    }
+
+    private static void assertEmpty(Path directory) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        String[] left = directory.toFile().list();
+        while (left.length > 0 && System.nanoTime() < deadline) {
+            sleep(10);
+            left = directory.toFile().list();
+        }
+        assertEquals(0, left.length);
+    }
+
+    private static void pass(CountDownLatch gate) throws IOException {
+        try {
+            if (gate != null) {
+                gate.await();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new java.io.InterruptedIOException();
+        }
     }
 
     private NetworkTransferEngine engine(InMemoryTransferStore store, TransferTransport transport, long timeoutMs) {
@@ -174,10 +301,11 @@ class NetworkTransferEngineTest {
     }
 
     /** Same behaviour as the shared test file service, plus describe(). */
-    private static final class TestFiles implements FileService {
+    private final class TestFiles implements FileService {
         private final FileService shared = new UploadDownloadLoopbackTest.LocalFiles();
 
         @Override public FileMetadata describe(Path file, String id) throws IOException {
+            pass(describeGate);
             try {
                 byte[] bytes = Files.readAllBytes(file);
                 String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -188,7 +316,21 @@ class NetworkTransferEngineTest {
         }
 
         @Override public ChunkReader openChunkReader(Path file, int size) throws IOException {
-            return shared.openChunkReader(file, size);
+            ChunkReader reader = shared.openChunkReader(file, size);
+            return new ChunkReader() {
+                private int reads;
+
+                @Override public int read(byte[] destination) throws IOException {
+                    if (reads++ == 1) {
+                        pass(readGate);
+                    }
+                    return reader.read(destination);
+                }
+
+                @Override public void close() throws IOException {
+                    reader.close();
+                }
+            };
         }
 
         @Override public Path partFileFor(Path dir, String name) throws IOException {
@@ -223,6 +365,7 @@ class NetworkTransferEngineTest {
                 while (!opened.isClosed()) {
                     try {
                         Socket socket = opened.accept();
+                        socket.setSoTimeout(receiverSoTimeoutMs);
                         pool.submit(() -> handler.accept(new UploadDownloadLoopbackTest.SocketConnection(socket)));
                     } catch (IOException e) {
                         return;

@@ -19,6 +19,12 @@ import com.fileshare.contracts.protocol.ProtocolException;
 import com.fileshare.contracts.protocol.ProtocolMessage;
 
 import java.io.IOException;
+import java.util.concurrent.FutureTask;
+import java.nio.file.NoSuchFileException;
+import java.net.SocketTimeoutException;
+import java.io.OutputStream;
+import java.io.InputStream;
+import java.io.FilterInputStream;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
@@ -41,6 +47,9 @@ public class NetworkTransferEngine implements TransferEngine {
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     /** Just under the sender's 60 s deadline, so that our TRANSFER_REJECT still reaches it. */
     static final long DEFAULT_APPROVAL_TIMEOUT_MS = 55_000;
+
+    private static final String UNHASHED = "0".repeat(64);
+    private static final long DATA_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     private final AppConfig config;
     private final TaskRunner executor;
@@ -89,7 +98,12 @@ public class NetworkTransferEngine implements TransferEngine {
 
     @Override
     public TransferSession send(Peer peer, Path file) throws IOException {
-        FileMetadata metadata = files.describe(file, UUID.randomUUID().toString());
+        if (!Files.isRegularFile(file)) {
+            throw new NoSuchFileException(file.toString(), null, "Not a readable file");
+        }
+        // Hashing reads the whole file, so it happens on the worker. Until then the session's hash is a placeholder.
+        FileMetadata metadata = new FileMetadata(UUID.randomUUID().toString(), file.getFileName().toString(),
+                Files.size(file), UNHASHED);
         TransferSession session = new TransferSession(metadata, peer, TransferDirection.UPLOAD);
         Active transfer = new Active(session);
         active.put(session.transferId(), transfer);
@@ -124,12 +138,23 @@ public class NetworkTransferEngine implements TransferEngine {
         if (transfer.task != null) {
             transfer.task.cancel(true);
         }
+        if (transfer.session.direction() == TransferDirection.UPLOAD) {
+            // A task cancelled before it started never reaches its own cleanup.
+            active.remove(transferId, transfer);
+        }
     }
 
     private void upload(Active transfer, Peer peer, Path file) {
         TransferSession session = transfer.session;
         try {
             if (!store.transition(session, TransferStatus.CONNECTING)) {
+                return;
+            }
+            FileMetadata offered = files.describe(file, session.transferId());
+            if (offered.sizeBytes() != session.file().sizeBytes()) {
+                throw new IOException("File changed before it could be sent");
+            }
+            if (session.status().isTerminal()) {
                 return;
             }
             try (PeerConnection connection =
@@ -139,7 +164,7 @@ public class NetworkTransferEngine implements TransferEngine {
                     if (transfer.cancelled) {
                         return;
                     }
-                    connection.send(ProtocolMessage.request(session.file()));
+                    connection.send(ProtocolMessage.request(offered));
                     transfer.decisionPending = true;
                 }
                 ProtocolMessage reply = connection.receive();
@@ -155,7 +180,7 @@ public class NetworkTransferEngine implements TransferEngine {
                 reply.validate();
                 switch (reply.type()) {
                     case TRANSFER_ACCEPT -> new UploadTask(
-                            session, connection, file, config.bufferSizeBytes(), store, files).run();
+                            session, connection, file, config.bufferSizeBytes(), store, files, offered).run();
                     case TRANSFER_REJECT -> {
                         session.setMessage(reply.rejectionReason());
                         store.transition(session, TransferStatus.REJECTED);
@@ -206,24 +231,32 @@ public class NetworkTransferEngine implements TransferEngine {
         TransferSession session = transfer.session;
         PeerConnection connection = transfer.connection;
 
+        // The only thing a sender may do before our answer is CANCEL, so listen while the user decides. An empty file
+        // has no raw bytes (the next byte belongs to TRANSFER_COMPLETE); DownloadTask reads any CANCEL there.
+        FutureTask<Integer> firstByte = null;
+        if (session.file().sizeBytes() > 0) {
+            InputStream input = connection.rawInput();
+            firstByte = new FutureTask<>(() -> watch(transfer, input));
+            executor.submit(firstByte);
+        }
+
         long limit = config.maxFileSizeBytes();
         ApprovalDecision decision = limit > 0 && session.file().sizeBytes() > limit
                 ? ApprovalDecision.reject("File too large")
                 : askUser(transfer);
 
+        Path directory = null;
+        if (decision.accepted()) {
+            directory = decision.destinationDir() == null ? config.downloadDir() : decision.destinationDir();
+            Files.createDirectories(directory);
+        }
+
+        // Deciding and answering are one step: a byte that arrives before the answer is sent must be a CANCEL.
         synchronized (transfer) {
             if (transfer.cancelled) {
                 return;
             }
             transfer.decisionPending = false;
-            // The sender stays silent until we answer, so anything waiting to be read is a CANCEL.
-            if (connection.rawInput().available() > 0) {
-                if (connection.receive().type() != MessageType.CANCEL) {
-                    throw new ProtocolException("Unexpected message while awaiting approval");
-                }
-                store.transition(session, TransferStatus.CANCELLED);
-                return;
-            }
             if (!decision.accepted()) {
                 String reason = decision.reason() == null || decision.reason().isBlank()
                         ? "Rejected by user" : decision.reason();
@@ -232,12 +265,67 @@ public class NetworkTransferEngine implements TransferEngine {
                 store.transition(session, TransferStatus.REJECTED);
                 return;
             }
+            transfer.acceptedAtNanos = System.nanoTime();
+            connection.send(ProtocolMessage.accept(session.transferId()));
         }
 
-        Path directory = decision.destinationDir() == null ? config.downloadDir() : decision.destinationDir();
-        Files.createDirectories(directory);
-        connection.send(ProtocolMessage.accept(session.transferId()));
-        new DownloadTask(session, connection, files, directory, config.bufferSizeBytes(), store).run();
+        PeerConnection data = firstByte == null ? connection : new PrefixedConnection(connection, firstByte);
+        new DownloadTask(session, data, files, directory, config.bufferSizeBytes(), store).run();
+    }
+
+    /**
+     * Blocks for the sender's next byte. Before our answer it means the sender cancelled or disconnected; after
+     * TRANSFER_ACCEPT it is the first byte of the file and is handed to the download.
+     */
+    private int watch(Active transfer, InputStream input) throws IOException {
+        int next;
+        while (true) {
+            try {
+                next = input.read();
+                break;
+            } catch (SocketTimeoutException e) {
+                // Silence is normal while the user decides.
+                synchronized (transfer) {
+                    if (!transfer.decisionPending
+                            && System.nanoTime() - transfer.acceptedAtNanos >= DATA_TIMEOUT_NANOS) {
+                        throw e;
+                    }
+                }
+            } catch (IOException e) {
+                senderLeft(transfer, -1);
+                throw e;
+            }
+        }
+        senderLeft(transfer, next);
+        return next;
+    }
+
+    private void senderLeft(Active transfer, int next) {
+        synchronized (transfer) {
+            if (!transfer.decisionPending || transfer.cancelled) {
+                return;
+            }
+            transfer.decisionPending = false;
+            transfer.cancelled = true;
+        }
+        // TCP delivers the CANCEL frame as bytes; the in-memory transport queues it and just ends the byte stream.
+        if (next >= 0 || queuedCancel(transfer.connection)) {
+            store.transition(transfer.session, TransferStatus.CANCELLED);
+        } else {
+            fail(transfer.session, "Sender disconnected");
+        }
+        Future<?> prompt = transfer.task;
+        if (prompt != null) {
+            prompt.cancel(true);
+        }
+    }
+
+    private static boolean queuedCancel(PeerConnection connection) {
+        try {
+            return connection.receive().type() == MessageType.CANCEL;
+        } catch (IOException | ProtocolException e) {
+            return false;
+        }
     }
 
     private ApprovalDecision askUser(Active transfer) throws IOException {
@@ -246,7 +334,12 @@ public class NetworkTransferEngine implements TransferEngine {
         IncomingRequestHandler current = handler;
         Future<?> prompt = executor.submit(
                 () -> answer[0] = current.onIncomingRequest(transfer.session.file(), sender));
-        transfer.task = prompt;
+        synchronized (transfer) {
+            transfer.task = prompt;
+            if (transfer.cancelled) {
+                prompt.cancel(true);
+            }
+        }
         try {
             prompt.get(approvalTimeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
@@ -300,12 +393,71 @@ public class NetworkTransferEngine implements TransferEngine {
         }
     }
 
+    /** Puts the byte consumed by {@link #watch} back in front of the raw input. */
+    private static final class PrefixedConnection implements PeerConnection {
+        private final PeerConnection delegate;
+        private final FutureTask<Integer> firstByte;
+        private boolean consumed;
+
+        private PrefixedConnection(PeerConnection delegate, FutureTask<Integer> firstByte) {
+            this.delegate = delegate;
+            this.firstByte = firstByte;
+        }
+
+        @Override
+        public InputStream rawInput() throws IOException {
+            InputStream rest = delegate.rawInput();
+            return new FilterInputStream(rest) {
+                @Override
+                public int read() throws IOException {
+                    if (consumed) {
+                        return super.read();
+                    }
+                    consumed = true;
+                    return awaitFirstByte();
+                }
+
+                @Override
+                public int read(byte[] buffer, int offset, int length) throws IOException {
+                    if (consumed || length == 0) {
+                        return super.read(buffer, offset, length);
+                    }
+                    int first = read();
+                    if (first < 0) {
+                        return -1;
+                    }
+                    buffer[offset] = (byte) first;
+                    return 1;
+                }
+            };
+        }
+
+        private int awaitFirstByte() throws IOException {
+            firstByte.run(); // no-op if a worker has started it; avoids waiting on a task stuck in a full pool
+            try {
+                return firstByte.get();
+            } catch (ExecutionException e) {
+                throw new IOException(e.getCause().getMessage(), e.getCause());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while waiting for file data", e);
+            }
+        }
+
+        @Override public void send(ProtocolMessage message) throws IOException { delegate.send(message); }
+        @Override public ProtocolMessage receive() throws IOException, ProtocolException { return delegate.receive(); }
+        @Override public OutputStream rawOutput() throws IOException { return delegate.rawOutput(); }
+        @Override public String remoteDescription() { return delegate.remoteDescription(); }
+        @Override public void close() { delegate.close(); }
+    }
+
     private static final class Active {
         private final TransferSession session;
         private volatile PeerConnection connection;
         private volatile Future<?> task;
         private boolean decisionPending;
         private boolean cancelled;
+        private long acceptedAtNanos;
 
         private Active(TransferSession session) {
             this.session = session;
