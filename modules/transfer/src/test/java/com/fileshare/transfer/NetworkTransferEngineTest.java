@@ -87,6 +87,9 @@ class NetworkTransferEngineTest {
         await(session, sendStore);
         assertEquals(TransferStatus.COMPLETED, session.status());
         assertArrayEquals(data, Files.readAllBytes(dir.resolve("in").resolve("source.bin")));
+        String expected = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        assertEquals(expected, session.file().sha256());
+        assertEquals(expected, sendStore.find(session.transferId()).orElseThrow().snapshot().file().sha256());
     }
 
     @Test
@@ -237,6 +240,45 @@ class NetworkTransferEngineTest {
         await(session, sendStore);
         assertEquals(TransferStatus.COMPLETED, session.status());
         assertEquals(0, Files.size(dir.resolve("in").resolve("empty.bin")));
+    }
+
+    @Test
+    void senderCancelOfEmptyFileWhileAwaitingApprovalCancels() throws Exception {
+        CountDownLatch asked = new CountDownLatch(1);
+        receiver.setIncomingRequestHandler((file, from) -> {
+            asked.countDown();
+            sleep(10_000);
+            return ApprovalDecision.accept(dir.resolve("in"));
+        });
+        TransferSession session = sender.send(peer, Files.createFile(dir.resolve("empty.bin")));
+        asked.await();
+
+        sender.cancel(session.transferId());
+
+        TransferSession received = receiveStore.all().get(0);
+        await(received, receiveStore);
+        assertEquals(TransferStatus.CANCELLED, received.status());
+    }
+
+    @Test
+    void cancelForAnotherTransferIsAProtocolViolation() throws Exception {
+        CountDownLatch asked = new CountDownLatch(1);
+        receiver.setIncomingRequestHandler((file, from) -> {
+            asked.countDown();
+            sleep(10_000);
+            return ApprovalDecision.accept(dir.resolve("in"));
+        });
+        try (Socket socket = new Socket(peer.address(), peer.tcpPort())) {
+            PeerConnection raw = new UploadDownloadLoopbackTest.SocketConnection(socket);
+            raw.send(ProtocolMessage.request(new FileMetadata("mine", "a.bin", 10, "a".repeat(64))));
+            asked.await();
+
+            raw.send(ProtocolMessage.cancel("someone-else", "nope"));
+
+            TransferSession received = receiveStore.all().get(0);
+            await(received, receiveStore);
+            assertEquals(TransferStatus.FAILED, received.status());
+        }
     }
 
     private TransferSession startAndPauseMidTransfer() throws Exception {

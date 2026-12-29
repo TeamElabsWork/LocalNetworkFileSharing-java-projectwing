@@ -19,12 +19,7 @@ import com.fileshare.contracts.protocol.ProtocolException;
 import com.fileshare.contracts.protocol.ProtocolMessage;
 
 import java.io.IOException;
-import java.util.concurrent.FutureTask;
 import java.nio.file.NoSuchFileException;
-import java.net.SocketTimeoutException;
-import java.io.OutputStream;
-import java.io.InputStream;
-import java.io.FilterInputStream;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
@@ -35,7 +30,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /**
  * REAL backend ("network"). Outgoing: describe the file, connect, send TRANSFER_REQUEST, wait for the decision, run an
@@ -49,7 +43,7 @@ public class NetworkTransferEngine implements TransferEngine {
     static final long DEFAULT_APPROVAL_TIMEOUT_MS = 55_000;
 
     private static final String UNHASHED = "0".repeat(64);
-    private static final long DATA_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final int APPROVAL_POLL_MS = 100;
 
     private final AppConfig config;
     private final TaskRunner executor;
@@ -154,6 +148,8 @@ public class NetworkTransferEngine implements TransferEngine {
             if (offered.sizeBytes() != session.file().sizeBytes()) {
                 throw new IOException("File changed before it could be sent");
             }
+            session.updateHash(offered);
+            store.publish(session);
             if (session.status().isTerminal()) {
                 return;
             }
@@ -164,7 +160,7 @@ public class NetworkTransferEngine implements TransferEngine {
                     if (transfer.cancelled) {
                         return;
                     }
-                    connection.send(ProtocolMessage.request(offered));
+                    connection.send(ProtocolMessage.request(session.file()));
                     transfer.decisionPending = true;
                 }
                 ProtocolMessage reply = connection.receive();
@@ -180,7 +176,7 @@ public class NetworkTransferEngine implements TransferEngine {
                 reply.validate();
                 switch (reply.type()) {
                     case TRANSFER_ACCEPT -> new UploadTask(
-                            session, connection, file, config.bufferSizeBytes(), store, files, offered).run();
+                            session, connection, file, config.bufferSizeBytes(), store, files).run();
                     case TRANSFER_REJECT -> {
                         session.setMessage(reply.rejectionReason());
                         store.transition(session, TransferStatus.REJECTED);
@@ -190,7 +186,7 @@ public class NetworkTransferEngine implements TransferEngine {
                 }
             }
         } catch (IOException | ProtocolException | RuntimeException e) {
-            fail(session, "Upload failed: " + e.getMessage());
+            failUnlessCancelled(transfer, "Upload failed: " + e.getMessage());
         } finally {
             active.remove(session.transferId());
         }
@@ -215,7 +211,7 @@ public class NetworkTransferEngine implements TransferEngine {
             receiveFile(transfer);
         } catch (IOException | ProtocolException | RuntimeException e) {
             if (transfer != null) {
-                fail(transfer.session, "Download failed: " + e.getMessage());
+                failUnlessCancelled(transfer, "Download failed: " + e.getMessage());
             } else {
                 System.getLogger(NetworkTransferEngine.class.getName())
                         .log(System.Logger.Level.WARNING, "Ignored invalid incoming request", e);
@@ -231,15 +227,6 @@ public class NetworkTransferEngine implements TransferEngine {
         TransferSession session = transfer.session;
         PeerConnection connection = transfer.connection;
 
-        // The only thing a sender may do before our answer is CANCEL, so listen while the user decides. An empty file
-        // has no raw bytes (the next byte belongs to TRANSFER_COMPLETE); DownloadTask reads any CANCEL there.
-        FutureTask<Integer> firstByte = null;
-        if (session.file().sizeBytes() > 0) {
-            InputStream input = connection.rawInput();
-            firstByte = new FutureTask<>(() -> watch(transfer, input));
-            executor.submit(firstByte);
-        }
-
         long limit = config.maxFileSizeBytes();
         ApprovalDecision decision = limit > 0 && session.file().sizeBytes() > limit
                 ? ApprovalDecision.reject("File too large")
@@ -251,9 +238,13 @@ public class NetworkTransferEngine implements TransferEngine {
             Files.createDirectories(directory);
         }
 
-        // Deciding and answering are one step: a byte that arrives before the answer is sent must be a CANCEL.
+        // Deciding and answering are one step, so that a CANCEL already sent is seen before we answer.
         synchronized (transfer) {
             if (transfer.cancelled) {
+                return;
+            }
+            if (connection.awaitIncoming(1)) {
+                endBeforeAnswer(transfer);
                 return;
             }
             transfer.decisionPending = false;
@@ -265,66 +256,35 @@ public class NetworkTransferEngine implements TransferEngine {
                 store.transition(session, TransferStatus.REJECTED);
                 return;
             }
-            transfer.acceptedAtNanos = System.nanoTime();
             connection.send(ProtocolMessage.accept(session.transferId()));
         }
 
-        PeerConnection data = firstByte == null ? connection : new PrefixedConnection(connection, firstByte);
-        new DownloadTask(session, data, files, directory, config.bufferSizeBytes(), store).run();
+        new DownloadTask(session, connection, files, directory, config.bufferSizeBytes(), store).run();
     }
 
     /**
-     * Blocks for the sender's next byte. Before our answer it means the sender cancelled or disconnected; after
-     * TRANSFER_ACCEPT it is the first byte of the file and is handed to the download.
+     * The peer sent something or closed while we were deciding. Only a valid CANCEL for this transfer cancels it
+     * (protocol section 5); anything else is a failure.
      */
-    private int watch(Active transfer, InputStream input) throws IOException {
-        int next;
-        while (true) {
-            try {
-                next = input.read();
-                break;
-            } catch (SocketTimeoutException e) {
-                // Silence is normal while the user decides.
-                synchronized (transfer) {
-                    if (!transfer.decisionPending
-                            && System.nanoTime() - transfer.acceptedAtNanos >= DATA_TIMEOUT_NANOS) {
-                        throw e;
-                    }
-                }
-            } catch (IOException e) {
-                senderLeft(transfer, -1);
-                throw e;
-            }
-        }
-        senderLeft(transfer, next);
-        return next;
-    }
-
-    private void senderLeft(Active transfer, int next) {
+    private void endBeforeAnswer(Active transfer) {
+        String transferId = transfer.session.transferId();
         synchronized (transfer) {
-            if (!transfer.decisionPending || transfer.cancelled) {
+            if (transfer.cancelled) {
                 return;
             }
-            transfer.decisionPending = false;
             transfer.cancelled = true;
+            transfer.decisionPending = false;
         }
-        // TCP delivers the CANCEL frame as bytes; the in-memory transport queues it and just ends the byte stream.
-        if (next >= 0 || queuedCancel(transfer.connection)) {
-            store.transition(transfer.session, TransferStatus.CANCELLED);
-        } else {
-            fail(transfer.session, "Sender disconnected");
-        }
-        Future<?> prompt = transfer.task;
-        if (prompt != null) {
-            prompt.cancel(true);
-        }
-    }
-
-    private static boolean queuedCancel(PeerConnection connection) {
         try {
-            return connection.receive().type() == MessageType.CANCEL;
+            ProtocolMessage message = transfer.connection.receive();
+            message.validate();
+            if (message.type() == MessageType.CANCEL && message.transferId().equals(transferId)) {
+                store.transition(transfer.session, TransferStatus.CANCELLED);
+            } else {
+                fail(transfer.session, "Protocol violation: unexpected message while awaiting approval");
+            }
         } catch (IOException | ProtocolException e) {
-            return false;
+            fail(transfer.session, "Connection lost while awaiting approval: " + e.getMessage());
         }
     }
 
@@ -341,10 +301,19 @@ public class NetworkTransferEngine implements TransferEngine {
             }
         }
         try {
-            prompt.get(approvalTimeoutMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            prompt.cancel(true);
-            return ApprovalDecision.reject("Acceptance timed out");
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(approvalTimeoutMs);
+            while (!prompt.isDone()) {
+                if (System.nanoTime() - deadline >= 0) {
+                    prompt.cancel(true);
+                    return ApprovalDecision.reject("Acceptance timed out");
+                }
+                if (transfer.connection.awaitIncoming(APPROVAL_POLL_MS)) {
+                    prompt.cancel(true);
+                    endBeforeAnswer(transfer);
+                    return ApprovalDecision.reject("Cancelled");
+                }
+            }
+            prompt.get();
         } catch (java.util.concurrent.CancellationException e) {
             return ApprovalDecision.reject("Cancelled");
         } catch (ExecutionException e) {
@@ -378,6 +347,19 @@ public class NetworkTransferEngine implements TransferEngine {
         return InetAddress.getLoopbackAddress();
     }
 
+    /** A peer may react to our CANCEL by closing before {@link #cancel} has recorded it: that is not a failure. */
+    private void failUnlessCancelled(Active transfer, String reason) {
+        boolean cancelled;
+        synchronized (transfer) {
+            cancelled = transfer.cancelled;
+        }
+        if (!cancelled) {
+            fail(transfer.session, reason);
+        } else if (!transfer.session.status().isTerminal()) {
+            store.transition(transfer.session, TransferStatus.CANCELLED);
+        }
+    }
+
     private void fail(TransferSession session, String reason) {
         if (!session.status().isTerminal()) {
             session.setMessage(reason);
@@ -393,71 +375,12 @@ public class NetworkTransferEngine implements TransferEngine {
         }
     }
 
-    /** Puts the byte consumed by {@link #watch} back in front of the raw input. */
-    private static final class PrefixedConnection implements PeerConnection {
-        private final PeerConnection delegate;
-        private final FutureTask<Integer> firstByte;
-        private boolean consumed;
-
-        private PrefixedConnection(PeerConnection delegate, FutureTask<Integer> firstByte) {
-            this.delegate = delegate;
-            this.firstByte = firstByte;
-        }
-
-        @Override
-        public InputStream rawInput() throws IOException {
-            InputStream rest = delegate.rawInput();
-            return new FilterInputStream(rest) {
-                @Override
-                public int read() throws IOException {
-                    if (consumed) {
-                        return super.read();
-                    }
-                    consumed = true;
-                    return awaitFirstByte();
-                }
-
-                @Override
-                public int read(byte[] buffer, int offset, int length) throws IOException {
-                    if (consumed || length == 0) {
-                        return super.read(buffer, offset, length);
-                    }
-                    int first = read();
-                    if (first < 0) {
-                        return -1;
-                    }
-                    buffer[offset] = (byte) first;
-                    return 1;
-                }
-            };
-        }
-
-        private int awaitFirstByte() throws IOException {
-            firstByte.run(); // no-op if a worker has started it; avoids waiting on a task stuck in a full pool
-            try {
-                return firstByte.get();
-            } catch (ExecutionException e) {
-                throw new IOException(e.getCause().getMessage(), e.getCause());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted while waiting for file data", e);
-            }
-        }
-
-        @Override public void send(ProtocolMessage message) throws IOException { delegate.send(message); }
-        @Override public ProtocolMessage receive() throws IOException, ProtocolException { return delegate.receive(); }
-        @Override public OutputStream rawOutput() throws IOException { return delegate.rawOutput(); }
-        @Override public String remoteDescription() { return delegate.remoteDescription(); }
-        @Override public void close() { delegate.close(); }
-    }
-
     private static final class Active {
         private final TransferSession session;
         private volatile PeerConnection connection;
         private volatile Future<?> task;
         private boolean decisionPending;
         private boolean cancelled;
-        private long acceptedAtNanos;
 
         private Active(TransferSession session) {
             this.session = session;

@@ -1,6 +1,5 @@
 package com.fileshare.transfer;
 
-import com.fileshare.contracts.model.FileMetadata;
 import com.fileshare.contracts.model.TransferSession;
 import com.fileshare.contracts.model.TransferStatus;
 import com.fileshare.contracts.port.FileService;
@@ -36,21 +35,12 @@ public class UploadTask implements Runnable {
     private final int bufferSize;
     private final TransferStore store;
     private final FileService fileService;
-    /** What was offered to the receiver (name, size, hash). */
-    private final FileMetadata offered;
 
     /**
      * @param fileService used to read {@code file} in chunks
      */
     public UploadTask(TransferSession session, PeerConnection connection, Path file, int bufferSize,
                       TransferStore store, FileService fileService) {
-        this(session, connection, file, bufferSize, store, fileService, session.file());
-    }
-
-    /** For callers that hash the file after creating the session; {@code offered} is what the receiver was sent. */
-    UploadTask(TransferSession session, PeerConnection connection, Path file, int bufferSize,
-               TransferStore store, FileService fileService, FileMetadata offered) {
-        this.offered = Objects.requireNonNull(offered, "offered");
         this.session = Objects.requireNonNull(session, "session");
         this.connection = Objects.requireNonNull(connection, "connection");
         this.store = Objects.requireNonNull(store, "store");
@@ -160,7 +150,7 @@ public class UploadTask implements Runnable {
             }
             out.flush();
         }
-        if (!HexFormat.of().formatHex(digest.digest()).equals(offered.sha256())) {
+        if (!HexFormat.of().formatHex(digest.digest()).equals(session.file().sha256())) {
             throw new IOException("File content changed since it was offered");
         }
         checkCancelled();
@@ -171,7 +161,7 @@ public class UploadTask implements Runnable {
             throw new IOException("Expected HASH_RESULT for this transfer");
         }
         if (!"true".equals(reply.fields().get("ok"))
-                || !offered.sha256().equals(reply.fields().get("calculatedSha256"))) {
+                || !session.file().sha256().equals(reply.fields().get("calculatedSha256"))) {
             throw new IOException("Receiver could not verify or save the file");
         }
     }
