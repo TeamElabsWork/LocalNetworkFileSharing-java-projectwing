@@ -283,6 +283,48 @@ The intended storage lifecycle is:
 The project contracts and ADR-004 describe this intended lifecycle. The
 current file-service and transfer implementations are not complete.
 
+### 4.4 Integrity verification and corrupt-file policy
+
+1. **Non-blocking sender pre-hash:** Before sending `TRANSFER_REQUEST`, the
+   sender computes the file's SHA-256 digest on a background worker thread
+   (never on the UI thread) while the session is in `CONNECTING` with session
+   message `Preparing/Hashing`. Once hashing finishes, the session metadata is
+   updated with the real digest and the temporary message is cleared before
+   sending `TRANSFER_REQUEST`.
+2. **Receiver verification:** After receiving exactly `sizeBytes` raw bytes
+   and a valid `TRANSFER_COMPLETE` for the same `transferId`, the receiver
+   transitions to `VERIFYING` and compares the computed SHA-256 digest bytes
+   against the expected digest bytes using `MessageDigest.isEqual`
+   (constant-time byte comparison).
+3. **Result exchange and session display:**
+   - **Match:** The receiver publishes the verified `.part` file to its final
+     destination, sends `HASH_RESULT(ok=true, calculatedSha256)`, records
+     `SHA-256 verified` on the session message, and transitions to `COMPLETED`.
+     After confirming `ok=true` and a `MessageDigest.isEqual` match on
+     `calculatedSha256`, the sender also records `SHA-256 verified` on its
+     session message and transitions to `COMPLETED`.
+   - **Mismatch:** The receiver records `FAILED` with session message
+     `integrity check failed`, sends `HASH_RESULT(ok=false, calculatedSha256)`
+     when the digest was computed and the connection remains usable (omitting
+     `calculatedSha256` if unavailable, such as on verification timeout), and
+     does not publish the file. The sender records `FAILED` with
+     `integrity check failed` (prefixed with `Upload failed: ` in upload error
+     reporting).
+4. **Corrupt-file policy (delete, do not keep for diagnostics):** Corrupted
+   downloads are deleted immediately and are not kept on disk for diagnostics.
+   - Temporary `.part` files are deleted whenever verification fails,
+     finalization fails, the transfer is cancelled, or the connection drops
+     unexpectedly.
+   - If a finalized file fails acknowledgment (`HASH_RESULT` send) or fails
+     the transition to `COMPLETED`, the receiver rolls back (deletes) the
+     finalized file so unconfirmed data is never left in the destination
+     directory.
+   - **Rationale:** Keeping corrupt files risks exposing broken or untrusted
+     content to users and consuming disk space with unusable artifacts.
+     Diagnostic context is captured instead through the `HASH_RESULT` message
+     (`calculatedSha256` when available), the session failure message
+     (`integrity check failed`), and application logs.
+
 
 ## 5. Message ordering and connection lifecycle
 
@@ -488,62 +530,4 @@ Agreed MVP defaults:
 
 Timeout precedence is phase-specific:
 
-- The 30-second control-frame read inactivity timeout applies only while a
-  control frame is expected and no longer phase-specific deadline governs
-  that wait.
-- During receiver user-decision time, the 60-second user acceptance deadline
-  governs the sender's wait for `TRANSFER_ACCEPT` or `TRANSFER_REJECT`.
-  The generic 30-second control-frame read timeout MUST NOT terminate this
-  acceptance wait early.
-- During integrity verification, the receiver performs local verification
-  and publication; no control-frame read is pending. The sender's wait for
-  `HASH_RESULT` is governed by the 120-second integrity verification deadline,
-  not the generic 30-second control-frame read timeout.
-- The 30-second data-read inactivity timeout applies only while receiving raw
-  file bytes. It does not replace the overall phase deadlines above.
-
-If the 60-second user acceptance deadline expires, the receiver sends
-`TRANSFER_REJECT` with an acceptance-timeout reason if the connection remains
-usable, then closes the connection. Both participants record `REJECTED`.
-If the connection is no longer usable, both record `FAILED`.
-
-If the 120-second integrity verification deadline expires, the receiver
-records `FAILED`, does not publish the file, and removes temporary data where
-possible. It sends `HASH_RESULT(ok=false)` without `calculatedSha256` if the
-digest is not available and the connection remains usable; otherwise, it
-closes the connection without a result. The sender records `FAILED` in either
-case.
-
-A socket write that makes no progress within its deadline is treated as a
-transport timeout. The connection is closed, the transfer is marked
-`FAILED`, and incomplete temporary data is removed where possible. The
-transport implementation must enforce a write deadline; a read timeout
-alone does not bound blocked writes.
-
-These timeout defaults are agreed and normative for the MVP. Implementations must expose the timeout settings through `AppConfig` so deployments can configure them.
-
-Any timeout that fails an active transfer marks it `FAILED`, closes the
-connection, and removes incomplete temporary data. `TransferStatus` has no
-separate `TIMED_OUT` state; the failure reason should identify the timeout.
-## 10. Agreed protocol decisions
-
-The following decisions are agreed and normative for protocol v1:
-
-1. Message IDs are the explicit stable wire IDs listed in Section 3.2. Implementations MUST NOT use `MessageType.ordinal()`.
-2. UDP `deviceId` is the sender's `AppConfig.deviceId` and maps to the receiving peer's `Peer.peerId`.
-3. UDP strings use Java modified UTF-8 via `DataOutputStream.writeUTF`. `deviceName` is limited to 64 characters, `tcpPort` is 1–65535, and the complete datagram MUST NOT exceed 512 bytes.
-4. TCP field entries are encoded in ascending lexicographic key order. Duplicate field keys MUST be rejected.
-5. Control frames and raw file bytes use the same TCP connection with strict phase separation: after `TRANSFER_ACCEPT`, exactly `sizeBytes` raw bytes are sent, followed by the framed `TRANSFER_COMPLETE`; `HASH_RESULT` follows verification. The control decoder MUST NOT read ahead into raw data.
-6. A framed `CANCEL` during decision-pending marks both participants `CANCELLED`. During raw transfer, cancellation is by connection close: the initiator is `CANCELLED`, the other participant is `FAILED`. Rejection marks both `REJECTED`; incomplete temporary files are removed. Acceptance timeout produces `REJECTED` on both sides when the rejection can be delivered, otherwise `FAILED`. Integrity timeout or failure marks the transfer `FAILED`, prevents publication, and cleans temporary data where possible.
-7. `HASH_RESULT.calculatedSha256` is required when `ok=true`. When `ok=false`, it is included if calculated and omitted if unavailable, including when verification times out before a digest is available.
-8. MVP timeout defaults are: TCP connect 5 seconds; control-frame read inactivity 30 seconds; data-read inactivity 30 seconds; user acceptance 60 seconds; integrity verification 120 seconds; socket write inactivity 30 seconds. These settings must be configurable through `AppConfig`, with the phase precedence defined in Section 9.
-9. `RESUME_REQUEST` is unsupported in MVP. On receipt, the connection is closed, both participants record `FAILED`, and incomplete temporary data is removed.
-10. Protocol version negotiation is deferred from MVP. No version field is present; the UDP magic identifies the discovery packet format only.
-## 11. Versioning and change policy
-
-This document records the protocol v1 specification agreed by the project
-leads. Changes to the agreed wire format require review and approval by the
-project leads before implementation.
-
-The network `ProtocolCodec` must be implementable from this document without
-guessing field order, field encoding, frame boundaries, or validation rules.
+- The
