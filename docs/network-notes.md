@@ -1,48 +1,95 @@
-# UDP discovery verification
 
-## Status
+# UDP Discovery Verification — Issue #14
 
-Two-laptop verification is pending. The automated tests exercise two UDP services over loopback, packet handling,
-offline detection and restart locally. They cannot establish
-whether broadcast traffic reaches another physical device. Record actual observations below after running the test.
+## Test Environment
 
-## Reproduce
+- Test date: 29 December 2026
+- Operating system: Windows
+- Test setup: Two independent CLI instances on one physical laptop
+- Discovery backend: UDP
+- UDP discovery port: 37020
+- Advertised TCP port: 37021
+- Discovery interval: 2500 ms
+- Peer timeout: 8000 ms
 
-1. Connect two laptops to the same Wi-Fi or hotspot that permits communication between clients. Install JDK 21
-   and Maven 3.9+ and build the project on both laptops with `make setup`.
-2. On both laptops, change `backend.discovery=mock` to `backend.discovery=udp` in `config/pipeline.properties`.
-   The committed default remains `mock` for offline use.
-3. Allow inbound UDP on the discovery port (default `37020`) on the trusted local network on both laptops.
-4. Run `make demo` on each laptop. On Windows without Make, run `mvn -q -pl apps/fileshare-app exec:java`.
-5. Enter `peers` on each laptop. Within a few seconds, verify the other laptop's name, IP, TCP port and `ONLINE` status.
-6. Enter `quit` on laptop A. On B, repeat `peers` after the peer timeout (default 8 seconds) and verify A is `OFFLINE`.
-7. Restart the demo on A. On B, repeat `peers` and verify A becomes `ONLINE` again.
-8. Restore the original configuration and any temporary firewall rules after testing.
+## Reproduction Steps
 
-## Results to record
+1. Set `backend.discovery=udp` in `config/pipeline.properties`.
+2. Build the project:
 
-| Device | OS | Network type | Firewall adjustments | Observed remote name, IP and port |
-|---|---|---|---|---|
-| A | Pending | Pending | Pending | Pending |
-| B | Pending | Pending | Pending | Pending |
+   `mvn -B -q install -DskipTests`
 
-| Check | Result / elapsed time |
+3. Open two independent terminals from the repository root.
+4. Start the application in both terminals:
+
+   `mvn -q -pl apps/fileshare-app exec:java`
+
+5. Enter `peers` in both terminals.
+6. Verify that both instances discover each other.
+7. Stop one instance using `quit`.
+8. Wait for the peer timeout and verify OFFLINE status.
+9. Restart the stopped instance and verify rediscovery.
+10. Restore `backend.discovery=mock` after testing.
+
+## Manual Verification Results
+
+| Test | Result |
 |---|---|
-| A sees B online | Pending |
-| B sees A online | Pending |
-| B sees A offline after stopping A | Pending |
-| B sees A online after restarting A | Pending |
+| Instance A discovers instance B | PASS |
+| Instance B discovers instance A | PASS |
+| Peer name, IP address and port displayed | PASS |
+| ONLINE status displayed | PASS |
+| OFFLINE detection after shutdown | PASS |
+| Rediscovery after restart | PASS |
 
-## Limitations
+## Automated Verification
 
-Guest Wi-Fi, access-point client isolation and some hotspots block local broadcasts or client traffic.
-Host firewalls may also block UDP. If discovery fails, check the network's isolation settings and the firewall
-rule for the configured port. Record any network restrictions and firewall changes in the results above.
+Command:
 
-## Related issue scope
+`mvn -B -pl modules/discovery -am clean test`
 
-Issue #14 covers the physical CLI verification. The implementation also includes the discovery prerequisites from
-#8 (interface addresses), #11 (periodic announcements), #12 (packet reception and replies), and #13 (service lifecycle
-and stale-peer sweeping), because the target `main` still contains stubs for those components. Those issues are
-already closed on GitHub. This PR supplies the code needed to run #14 against that baseline and does not claim to
-close them again. Offline peers remain in the directory for the CLI to display. No goodbye packet is sent.
+Results:
+
+- Contracts: 58 tests passed.
+- Discovery: 264 tests passed.
+- Total: 322 tests passed.
+- Failures: 0.
+- Errors: 0.
+- Skipped: 0.
+- Build: SUCCESS.
+
+The updated integration tests cover:
+
+- Mutual UDP discovery, expiration and rediscovery.
+- Peer metadata and self-discovery filtering.
+- Recovery after malformed packets.
+- Concurrent service lifecycle and socket release.
+- Cleanup and recovery after partial startup failure.
+
+## Physical LAN Verification
+
+Status: Pending.
+
+The manual verification was performed using two independent
+CLI instances on a single physical laptop.
+
+This confirms local UDP communication and peer lifecycle
+behavior but does not replace testing between two physical
+devices on the same network.
+
+For physical LAN testing:
+
+1. Connect both devices to the same trusted network.
+2. Enable the UDP discovery backend on both devices.
+3. Allow inbound UDP traffic on port 37020 if required.
+4. Repeat the manual verification steps.
+5. Record the operating systems, network type, firewall
+   configuration and observed results.
+
+Potential network limitations include Wi-Fi client isolation,
+firewall restrictions, VPN interference and virtual adapters.
+
+## Default Configuration
+
+The repository must retain `backend.discovery=mock`
+as its default configuration.

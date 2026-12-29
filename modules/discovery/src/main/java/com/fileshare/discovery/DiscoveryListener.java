@@ -4,6 +4,7 @@ import com.fileshare.contracts.config.AppConfig;
 import com.fileshare.contracts.model.Peer;
 import com.fileshare.contracts.model.PeerStatus;
 import com.fileshare.contracts.port.PeerDirectory;
+import com.fileshare.contracts.util.AppLog;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -11,140 +12,206 @@ import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.time.Instant;
-import java.util.List;
-import java.util.function.Consumer;
-import java.util.function.Supplier;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-/**
- * Receives UDP discovery packets, validates them, ignores our own, updates the {@link PeerDirectory} and answers
- * DISCOVER with DISCOVER_RESPONSE.
- */
 public class DiscoveryListener implements Runnable {
 
-    private static final Logger LOG = Logger.getLogger(DiscoveryListener.class.getName());
+    private static final Logger LOGGER = AppLog.get(DiscoveryListener.class);
 
     private final AppConfig config;
     private final PeerDirectory directory;
-    private final Supplier<List<InetSocketAddress>> destinations;
-    private final Consumer<DiscoveryListener> onExit;
+    private final SocketProvider socketProvider;
+    private final AtomicBoolean stopped = new AtomicBoolean();
+
     private volatile DatagramSocket socket;
-    private volatile boolean stopped;
+
+    @FunctionalInterface
+    interface SocketProvider {
+        DatagramSocket open(int port) throws IOException;
+    }
 
     public DiscoveryListener(AppConfig config, PeerDirectory directory) {
-        this(config, directory, () -> NetworkUtils.broadcastAddresses().stream()
-                .map(address -> new InetSocketAddress(address, config.discoveryPort())).toList(), ignored -> {});
+        this(config, directory, DiscoveryListener::openSocket);
     }
 
-    DiscoveryListener(AppConfig config, PeerDirectory directory, Supplier<List<InetSocketAddress>> destinations,
-                      Consumer<DiscoveryListener> onExit) {
+    DiscoveryListener(
+            AppConfig config,
+            PeerDirectory directory,
+            SocketProvider socketProvider) {
         this.config = config;
         this.directory = directory;
-        this.destinations = destinations;
-        this.onExit = onExit;
+        this.socketProvider = socketProvider;
     }
 
-    @Override
-    public void run() {
-        DatagramSocket listener = null;
-        try {
-            open();
-            listener = socket;
-            if (listener == null || stopped) {
-                return;
-            }
+    private static DatagramSocket openSocket(int port) throws SocketException {
+        DatagramSocket socket = new DatagramSocket(null);
 
-            byte[] buffer = new byte[DiscoveryMessage.MAX_PACKET_SIZE + 1];
-            while (!stopped && !Thread.currentThread().isInterrupted()) {
-                DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-                listener.receive(packet);
-                try {
-                    receive(packet, listener);
-                } catch (IOException exception) {
-                    if (!stopped) LOG.log(Level.WARNING, "Unable to reply to discovery packet", exception);
-                }
-            }
-        } catch (SocketException exception) {
-            if (!stopped) {
-                LOG.log(Level.WARNING, "UDP discovery listener socket failed", exception);
-            }
-        } catch (IOException exception) {
-            if (!stopped) {
-                LOG.log(Level.WARNING, "Unable to receive UDP discovery packet", exception);
-            }
-        } finally {
-            stop();
-            onExit.accept(this);
-        }
-    }
-
-    public synchronized void open() throws IOException {
-        if (stopped) {
-            throw new SocketException("UDP discovery listener has been stopped");
-        }
-        if (socket != null && !socket.isClosed()) {
-            return;
-        }
-        DatagramSocket listener = new DatagramSocket(null);
         try {
-            listener.setReuseAddress(true);
-            listener.setBroadcast(true);
-            listener.bind(new InetSocketAddress(config.discoveryPort()));
-            socket = listener;
-        } catch (IOException exception) {
-            listener.close();
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(port));
+            return socket;
+        } catch (SocketException | RuntimeException exception) {
+            socket.close();
             throw exception;
         }
     }
 
-    public synchronized void stop() {
-        stopped = true;
-        DatagramSocket current = socket;
-        if (current != null) {
-            current.close();
+    void prepare() throws IOException {
+        synchronized (this) {
+            if (stopped.get()) {
+                throw new IOException("Discovery listener is stopped");
+            }
+            if (socket != null) {
+                return;
+            }
         }
-        socket = null;
-    }
 
-    boolean isStopped() { return stopped; }
+        DatagramSocket opened = socketProvider.open(config.discoveryPort());
 
-    void broadcast() throws IOException {
-        DatagramSocket current = socket;
-        if (current == null || current.isClosed()) {
-            return;
-        }
-        byte[] data = new DiscoveryMessage(DiscoveryMessage.Type.DISCOVER, config.deviceId(),
-                config.deviceName(), config.tcpPort()).encode();
-        sendToAll(data, destinations.get(), current::send);
-    }
-
-    @FunctionalInterface
-    interface PacketSender { void send(DatagramPacket packet) throws IOException; }
-
-    void sendToAll(byte[] data, List<InetSocketAddress> targets, PacketSender sender) {
-        for (InetSocketAddress target : targets) {
-            try {
-                sender.send(new DatagramPacket(data, data.length, target));
-            } catch (IOException exception) {
-                if (!stopped) LOG.log(Level.WARNING, "Unable to broadcast discovery to " + target, exception);
+        synchronized (this) {
+            if (stopped.get()) {
+                opened.close();
+                throw new IOException("Discovery listener is stopped");
+            }
+            if (socket == null) {
+                socket = opened;
+            } else {
+                opened.close();
             }
         }
     }
 
-    void receive(DatagramPacket packet, DatagramSocket listener) throws IOException {
-        DiscoveryMessage message = DiscoveryMessage.decode(packet.getData(), packet.getLength()).orElse(null);
-        if (message == null || config.deviceId().equals(message.deviceId())) {
-            return;
+    @Override
+    public void run() {
+        try {
+            prepare();
+        } catch (IOException exception) {
+            if (stopped.get()) {
+                return;
+            }
+            throw new IllegalStateException(
+                    "Unable to bind UDP discovery listener to port "
+                            + config.discoveryPort(), exception);
         }
 
-        directory.upsert(new Peer(message.deviceId(), message.deviceName(), packet.getAddress(), message.tcpPort(),
-                Instant.now(), PeerStatus.ONLINE));
+        DatagramSocket activeSocket;
+        synchronized (this) {
+            if (stopped.get()) {
+                return;
+            }
+            activeSocket = socket;
+        }
 
-        if (message.type() == DiscoveryMessage.Type.DISCOVER) {
-            byte[] response = new DiscoveryMessage(DiscoveryMessage.Type.DISCOVER_RESPONSE, config.deviceId(),
-                    config.deviceName(), config.tcpPort()).encode();
-            listener.send(new DatagramPacket(response, response.length, packet.getAddress(), packet.getPort()));
+        try {
+            receiveLoop(activeSocket);
+        } finally {
+            activeSocket.close();
+            synchronized (this) {
+                if (socket == activeSocket) {
+                    socket = null;
+                }
+            }
+        }
+    }
+
+    private void receiveLoop(DatagramSocket activeSocket) {
+        while (!stopped.get() && !activeSocket.isClosed()) {
+            byte[] buffer = new byte[DiscoveryMessage.MAX_PACKET_SIZE + 1];
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+
+            try {
+                activeSocket.receive(packet);
+            } catch (SocketException exception) {
+                if (!stopped.get()) {
+                    LOGGER.log(Level.WARNING,
+                            "UDP discovery listener socket failed", exception);
+                }
+                return;
+            } catch (IOException exception) {
+                LOGGER.log(Level.WARNING,
+                        "Failed to receive UDP discovery packet", exception);
+                continue;
+            }
+
+            if (packet.getLength() > DiscoveryMessage.MAX_PACKET_SIZE) {
+                continue;
+            }
+
+            Optional<DiscoveryMessage> decoded = DiscoveryMessage.decode(packet.getData(), packet.getLength());
+
+            if (decoded.isEmpty()) {
+                LOGGER.fine("Ignoring invalid UDP discovery packet");
+                continue;
+            }
+
+            DiscoveryMessage message = decoded.get();
+
+            if (message.deviceId().equals(config.deviceId())) {
+                continue;
+            }
+
+            try {
+                Peer peer = new Peer(
+                        message.deviceId(),
+                        message.deviceName(),
+                        packet.getAddress(),
+                        message.tcpPort(),
+                        Instant.now(),
+                        PeerStatus.ONLINE);
+
+                directory.upsert(peer);
+            } catch (RuntimeException exception) {
+                LOGGER.log(Level.WARNING,
+                        "Failed to update peer directory for " + message.deviceId(),
+                        exception);
+                continue;
+            }
+
+            if (message.type() == DiscoveryMessage.Type.DISCOVER) {
+                sendResponse(activeSocket, packet);
+            }
+        }
+    }
+
+    private void sendResponse(DatagramSocket activeSocket, DatagramPacket request) {
+        try {
+            byte[] data = new DiscoveryMessage(
+                    DiscoveryMessage.Type.DISCOVER_RESPONSE,
+                    config.deviceId(),
+                    config.deviceName(),
+                    config.tcpPort()).encode();
+
+            DatagramPacket response = new DatagramPacket(
+                    data,
+                    data.length,
+                    request.getAddress(),
+                    request.getPort());
+
+            activeSocket.send(response);
+        } catch (IllegalArgumentException exception) {
+            LOGGER.log(Level.WARNING,
+                    "Unable to encode UDP discovery response", exception);
+        } catch (IOException exception) {
+            if (!activeSocket.isClosed()) {
+                LOGGER.log(Level.WARNING,
+                        "Failed to send UDP discovery response", exception);
+            }
+        }
+    }
+
+    DatagramSocket activeSocket() {
+        return socket;
+    }
+
+    public synchronized void stop() {
+        stopped.set(true);
+
+        DatagramSocket activeSocket = socket;
+        if (activeSocket != null) {
+            activeSocket.close();
         }
     }
 }
