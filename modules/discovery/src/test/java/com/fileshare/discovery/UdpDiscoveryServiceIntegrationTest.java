@@ -7,6 +7,7 @@ import com.fileshare.contracts.port.TaskRunner;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -99,6 +100,9 @@ class UdpDiscoveryServiceIntegrationTest {
                         secondAddress,
                         aPeers.find("b").orElseThrow().address()
                 );
+
+                assertEquals("Laptop b", aPeers.find("b").orElseThrow().deviceName());
+                assertEquals("Laptop a", bPeers.find("a").orElseThrow().deviceName());
 
                 assertTrue(aPeers.find("a").isEmpty());
                 assertTrue(bPeers.find("b").isEmpty());
@@ -204,14 +208,7 @@ class UdpDiscoveryServiceIntegrationTest {
                 service.stop();
             }
 
-            try (var rebound = new DatagramSocket(null)) {
-                rebound.setReuseAddress(false);
-                rebound.bind(
-                        new InetSocketAddress(loopback, port)
-                );
-
-                assertEquals(port, rebound.getLocalPort());
-            }
+            assertPortReleased(port);
         }
     }
 
@@ -289,14 +286,7 @@ class UdpDiscoveryServiceIntegrationTest {
                 assertEquals(1, submitted.size());
                 assertTrue(submitted.get(0).isDone());
 
-                try (var rebound = new DatagramSocket(null)) {
-                    rebound.setReuseAddress(false);
-                    rebound.bind(
-                            new InetSocketAddress(loopback, port)
-                    );
-
-                    assertEquals(port, rebound.getLocalPort());
-                }
+                assertPortReleased(port);
 
                 assertDoesNotThrow(service::start);
 
@@ -322,6 +312,26 @@ class UdpDiscoveryServiceIntegrationTest {
         sender.send(new DatagramPacket(
                 bytes, bytes.length, loopback, port
         ));
+    }
+
+    private void assertPortReleased(int port) throws IOException, InterruptedException {
+        // Cancellation marks a Future done before its worker necessarily exits.
+        // A blocked UDP receive can therefore still be unwinding after close().
+        // Require an exclusive rebind within a bounded interval, not an immediate one.
+        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        while (true) {
+            try (var rebound = new DatagramSocket(null)) {
+                rebound.setReuseAddress(false);
+                rebound.bind(new InetSocketAddress(loopback, port));
+                assertEquals(port, rebound.getLocalPort());
+                return;
+            } catch (BindException busy) {
+                if (System.nanoTime() >= deadline) {
+                    throw new AssertionError("UDP port was not released: " + port, busy);
+                }
+                Thread.sleep(20);
+            }
+        }
     }
 
     private int availablePort() throws IOException {

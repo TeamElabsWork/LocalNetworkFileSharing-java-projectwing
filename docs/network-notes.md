@@ -1,4 +1,3 @@
-
 # UDP Discovery Verification — Issue #14
 
 ## Test Environment
@@ -48,7 +47,7 @@ Command:
 
 `mvn -B -pl modules/discovery -am clean test`
 
-Results:
+Earlier local Windows run (before the Linux CI correction):
 
 - Contracts: 58 tests passed.
 - Discovery: 264 tests passed.
@@ -60,22 +59,28 @@ Results:
 
 The updated integration tests cover:
 
-- Mutual UDP discovery, expiration and rediscovery.
+- Mutual UDP discovery with distinct loopback addresses, peer names, IPs and ports; expiration and rediscovery.
 - Peer metadata and self-discovery filtering.
 - Recovery after malformed packets.
 - Concurrent service lifecycle and socket release.
 - Cleanup and recovery after partial startup failure.
+- Exclusive UDP port rebind within three seconds after cancellation or shutdown. This allows the listener task to unwind on Linux without hiding a persistent socket leak.
+
+The revised integration test class passed all four tests under Java 21 on Linux using the JUnit console runner. The full Maven verification is performed by GitHub Actions.
 
 ## Physical LAN Verification
 
-Status: Pending.
+Status: Not performed; deferred by maintainer decision (29 December 2026).
 
-The manual verification was performed using two independent
-CLI instances on a single physical laptop.
+For issue #14, the maintainer accepted the documented single-laptop,
+two-CLI manual verification together with passing automated UDP
+integration tests and green CI in place of the original physical
+two-laptop acceptance criterion.
 
-This confirms local UDP communication and peer lifecycle
-behavior but does not replace testing between two physical
-devices on the same network.
+The manual test confirms local UDP communication and peer lifecycle
+behavior, but it is not evidence of interoperability between physical
+devices on Wi-Fi or a hotspot. The network type and firewall settings
+were not recorded for a physical LAN test.
 
 For physical LAN testing:
 
