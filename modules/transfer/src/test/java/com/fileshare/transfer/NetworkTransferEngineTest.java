@@ -59,6 +59,8 @@ class NetworkTransferEngineTest {
     /** When set, the sender's file reader waits for this after its first chunk. */
     private volatile CountDownLatch readGate;
     private volatile int receiverSoTimeoutMs;
+    /** When set, polling never sees the sender, so only the last check before answering can. */
+    private volatile boolean blindPolling;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -281,6 +283,50 @@ class NetworkTransferEngineTest {
         }
     }
 
+    @Test
+    void cancelArrivingAsTheUserAcceptsStillCancels() throws Exception {
+        blindPolling = true;
+        try (Socket socket = new Socket(peer.address(), peer.tcpPort())) {
+            PeerConnection raw = new UploadDownloadLoopbackTest.SocketConnection(socket);
+            receiver.setIncomingRequestHandler((file, from) -> {
+                try {
+                    raw.send(ProtocolMessage.cancel("late", "changed my mind"));
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+                return ApprovalDecision.accept(dir.resolve("in"));
+            });
+
+            raw.send(ProtocolMessage.request(new FileMetadata("late", "a.bin", 10, "a".repeat(64))));
+
+            socket.setSoTimeout(5_000);
+            assertEquals(-1, socket.getInputStream().read(), "no ACCEPT may be sent");
+            assertEquals(TransferStatus.CANCELLED, receiveStore.all().get(0).status());
+        }
+    }
+
+    @Test
+    void truncatedMessageWhileAwaitingApprovalFails() throws Exception {
+        CountDownLatch asked = new CountDownLatch(1);
+        receiver.setIncomingRequestHandler((file, from) -> {
+            asked.countDown();
+            sleep(10_000);
+            return ApprovalDecision.accept(dir.resolve("in"));
+        });
+        try (Socket socket = new Socket(peer.address(), peer.tcpPort())) {
+            new UploadDownloadLoopbackTest.SocketConnection(socket)
+                    .send(ProtocolMessage.request(new FileMetadata("cut", "a.bin", 10, "a".repeat(64))));
+            asked.await();
+
+            socket.getOutputStream().write(new byte[] {0, 6});
+            socket.shutdownOutput();
+
+            TransferSession received = receiveStore.all().get(0);
+            await(received, receiveStore);
+            assertEquals(TransferStatus.FAILED, received.status());
+        }
+    }
+
     private TransferSession startAndPauseMidTransfer() throws Exception {
         receiver.setIncomingRequestHandler((file, from) -> ApprovalDecision.accept(dir.resolve("in")));
         readGate = new CountDownLatch(1);
@@ -408,7 +454,11 @@ class NetworkTransferEngineTest {
                     try {
                         Socket socket = opened.accept();
                         socket.setSoTimeout(receiverSoTimeoutMs);
-                        pool.submit(() -> handler.accept(new UploadDownloadLoopbackTest.SocketConnection(socket)));
+                        pool.submit(() -> handler.accept(new UploadDownloadLoopbackTest.SocketConnection(socket) {
+                            @Override public boolean awaitIncoming(int timeoutMs) throws IOException {
+                                return !(blindPolling && timeoutMs > 1) && super.awaitIncoming(timeoutMs);
+                            }
+                        }));
                     } catch (IOException e) {
                         return;
                     }

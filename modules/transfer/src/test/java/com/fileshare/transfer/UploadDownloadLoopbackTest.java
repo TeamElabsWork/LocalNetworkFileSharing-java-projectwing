@@ -73,7 +73,7 @@ class UploadDownloadLoopbackTest {
     }
 
     /** Test-only framing; transfer must not depend on the network module. */
-    static final class SocketConnection implements PeerConnection {
+    static class SocketConnection implements PeerConnection {
         private final Socket socket;
 
         SocketConnection(Socket socket) {

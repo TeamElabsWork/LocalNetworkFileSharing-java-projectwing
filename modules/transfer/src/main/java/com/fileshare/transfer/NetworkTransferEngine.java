@@ -240,7 +240,7 @@ public class NetworkTransferEngine implements TransferEngine {
 
         // Deciding and answering are one step, so that a CANCEL already sent is seen before we answer.
         synchronized (transfer) {
-            if (transfer.cancelled) {
+            if (transfer.cancelled || session.status().isTerminal()) {
                 return;
             }
             if (connection.awaitIncoming(1)) {
@@ -268,23 +268,20 @@ public class NetworkTransferEngine implements TransferEngine {
      */
     private void endBeforeAnswer(Active transfer) {
         String transferId = transfer.session.transferId();
-        synchronized (transfer) {
-            if (transfer.cancelled) {
-                return;
-            }
-            transfer.cancelled = true;
-            transfer.decisionPending = false;
-        }
         try {
             ProtocolMessage message = transfer.connection.receive();
             message.validate();
-            if (message.type() == MessageType.CANCEL && message.transferId().equals(transferId)) {
-                store.transition(transfer.session, TransferStatus.CANCELLED);
-            } else {
-                fail(transfer.session, "Protocol violation: unexpected message while awaiting approval");
+            if (message.type() != MessageType.CANCEL || !message.transferId().equals(transferId)) {
+                failUnlessCancelled(transfer, "Protocol violation: unexpected message while awaiting approval");
+                return;
             }
+            synchronized (transfer) {
+                transfer.cancelled = true;
+                transfer.decisionPending = false;
+            }
+            store.transition(transfer.session, TransferStatus.CANCELLED);
         } catch (IOException | ProtocolException e) {
-            fail(transfer.session, "Connection lost while awaiting approval: " + e.getMessage());
+            failUnlessCancelled(transfer, "Connection lost while awaiting approval: " + e.getMessage());
         }
     }
 
