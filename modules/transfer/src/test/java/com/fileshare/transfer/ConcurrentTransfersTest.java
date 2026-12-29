@@ -27,11 +27,13 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -53,6 +55,9 @@ class ConcurrentTransfersTest {
     private final List<NetworkTransferEngine> engines = new ArrayList<>();
     /** While closed, files whose name starts with "slow" pause after their first chunk. */
     private final CountDownLatch gate = new CountDownLatch(1);
+
+    /** While true, files whose name starts with "paced" are read slowly, so they stay active. */
+    private volatile boolean paced = true;
 
     @AfterEach
     void tearDown() {
@@ -107,6 +112,54 @@ class ConcurrentTransfersTest {
         gate.countDown();
         awaitEnd(slow);
         assertEquals(TransferStatus.COMPLETED, slow.status());
+    }
+
+    @Test
+    void speedAndEtaArePerSessionWhileBothTransfersAreActive() throws Exception {
+        Node sender = node(cached());
+        Node receiver = node(cached());
+        TransferSession stalled = sender.engine.send(receiver.peer(), source("slow.bin", 300_000, 1));
+        TransferSession moving = sender.engine.send(receiver.peer(), source("paced.bin", 10_000_000, 2));
+
+        // The speed window is five seconds, so the stalled transfer drops to zero while the other keeps moving.
+        await(() -> stalled.progress().transferredBytes() > 0
+                && stalled.progress().bytesPerSecond() == 0
+                && moving.progress().bytesPerSecond() > 0);
+
+        assertEquals(TransferStatus.RUNNING, stalled.status());
+        assertEquals(TransferStatus.RUNNING, moving.status());
+        assertEquals(-1, stalled.progress().etaSeconds());
+        assertTrue(moving.progress().etaSeconds() > 0);
+
+        paced = false;
+        gate.countDown();
+        awaitEnd(stalled);
+        awaitEnd(moving);
+        assertEquals(TransferStatus.COMPLETED, stalled.status());
+        assertEquals(TransferStatus.COMPLETED, moving.status());
+    }
+
+    @Test
+    void transferBeyondAFullPoolAndQueueFailsWithoutAffectingOthers() throws Exception {
+        // Same shape as TaskExecutor: fixed pool, bounded queue, AbortPolicy.
+        Node sender = node(new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.AbortPolicy()));
+        Node receiver = node(cached());
+        List<TransferSession> sessions = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            sessions.add(sender.engine.send(receiver.peer(), source("slow" + i + ".bin", 200_000, i)));
+        }
+        TransferSession excess = sessions.get(3);
+
+        assertEquals(TransferStatus.FAILED, excess.status());
+        assertTrue(excess.message().orElseThrow().startsWith("Could not start transfer"));
+        await(() -> count(sessions, TransferStatus.RUNNING) == 2);
+        assertEquals(1, count(sessions, TransferStatus.PENDING));
+        gate.countDown();
+
+        sessions.forEach(ConcurrentTransfersTest::awaitEnd);
+        assertEquals(3, count(sessions, TransferStatus.COMPLETED));
+        assertEquals(TransferStatus.FAILED, excess.status());
     }
 
     @Test
@@ -229,16 +282,20 @@ class ConcurrentTransfersTest {
         @Override public ChunkReader openChunkReader(Path file, int size) throws IOException {
             ChunkReader reader = shared.openChunkReader(file, size);
             boolean slow = file.getFileName().toString().startsWith("slow");
+            boolean slowly = file.getFileName().toString().startsWith("paced");
             return new ChunkReader() {
                 private int reads;
 
                 @Override public int read(byte[] destination) throws IOException {
-                    if (slow && reads++ == 1) {
-                        try {
+                    try {
+                        if (slow && reads++ == 1) {
                             gate.await();
-                        } catch (InterruptedException e) {
-                            throw new InterruptedIOException();
                         }
+                        if (slowly && paced) {
+                            Thread.sleep(100);
+                        }
+                    } catch (InterruptedException e) {
+                        throw new InterruptedIOException();
                     }
                     return reader.read(destination);
                 }
