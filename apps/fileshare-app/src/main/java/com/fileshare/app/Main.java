@@ -31,11 +31,21 @@ public final class Main {
                 }
             }
         }
-        try (AppContext context = PipelineFactory.create(configDir)) {
-            context.start();
-            if (gui) {
+        if (gui) {
+            AppContext context = PipelineFactory.create(configDir);
+            try {
+                context.start();
+            } catch (Exception exception) {
+                context.close();
+                FxLauncher.showStartupError(exception);
+                return;
+            }
+            try (context) {
                 FxLauncher.launch(context.uiServices());
-            } else {
+            }
+        } else {
+            try (AppContext context = PipelineFactory.create(configDir)) {
+                context.start();
                 new CliRepl(context.uiServices(), new BufferedReader(new InputStreamReader(System.in)), System.out).run();
             }
         }
