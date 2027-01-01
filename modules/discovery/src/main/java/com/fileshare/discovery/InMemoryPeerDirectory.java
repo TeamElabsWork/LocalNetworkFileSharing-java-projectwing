@@ -5,89 +5,199 @@ import com.fileshare.contracts.model.PeerStatus;
 import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.PeerDirectoryEvent;
 import com.fileshare.contracts.port.PeerDirectoryListener;
+import com.fileshare.contracts.util.AppLog;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
+import java.util.Queue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
-import static com.fileshare.contracts.port.PeerDirectoryEvent.Type.*;
-
-/**
- * Thread-safe in-memory {@link PeerDirectory}, keyed by peerId. Manual peers do not expire.
- */
 public class InMemoryPeerDirectory implements PeerDirectory {
 
-    private final ConcurrentMap<String, Peer> peers = new ConcurrentHashMap<>();
-    private final CopyOnWriteArrayList<PeerDirectoryListener> listeners = new CopyOnWriteArrayList<>();
-    private static final System.Logger LOG = System.getLogger(InMemoryPeerDirectory.class.getName());
+    private static final Logger LOGGER =
+            AppLog.get(InMemoryPeerDirectory.class);
+
+    private final Map<String, Peer> peers = new HashMap<>();
+    private final Object lock = new Object();
+
+    private final List<PeerDirectoryListener> listeners =
+            new CopyOnWriteArrayList<>();
+
+    private final Queue<PeerDirectoryEvent> pendingEvents =
+            new ArrayDeque<>();
+
+    private boolean dispatchingEvents = false;
+
+    @Override
+    public void addListener(PeerDirectoryListener listener) {
+        listeners.add(Objects.requireNonNull(listener));
+    }
+
+    @Override
+    public void removeListener(PeerDirectoryListener listener) {
+        listeners.remove(Objects.requireNonNull(listener));
+    }
 
     @Override
     public void upsert(Peer peer) {
-        Objects.requireNonNull(peer, "peer");
-        PeerDirectoryEvent event = null;
-        synchronized (peers) {
-            Peer previous = peers.put(peer.peerId(), peer);
-            if (previous == null) event = new PeerDirectoryEvent(PEER_ADDED, peer);
-            else if (!previous.withLastSeen(peer.lastSeen()).equals(peer)) {
-                event = new PeerDirectoryEvent(previous.status() != PeerStatus.OFFLINE && peer.status() == PeerStatus.OFFLINE
-                        ? PEER_OFFLINE : PEER_UPDATED, peer);
+        Objects.requireNonNull(peer);
+
+        boolean shouldDispatch = false;
+
+        synchronized (lock) {
+            Peer previous = peers.get(peer.peerId());
+
+            peers.put(peer.peerId(), peer);
+
+            if (previous == null) {
+                shouldDispatch = enqueueEvent(new PeerDirectoryEvent(
+                        PeerDirectoryEvent.Type.PEER_ADDED, peer));
+            } else if (!sameDetails(previous, peer)) {
+                shouldDispatch = enqueueEvent(new PeerDirectoryEvent(
+                        PeerDirectoryEvent.Type.PEER_UPDATED, peer));
             }
         }
-        if (event != null) notifyListeners(event);
+
+        if (shouldDispatch) {
+            drainEvents();
+        }
+    }
+
+    private boolean sameDetails(Peer first, Peer second) {
+        return first.deviceName().equals(second.deviceName())
+                && first.address().equals(second.address())
+                && first.tcpPort() == second.tcpPort()
+                && first.status() == second.status();
     }
 
     @Override
     public Optional<Peer> find(String peerId) {
-        return Optional.ofNullable(peers.get(peerId));
+        synchronized (lock) {
+            return Optional.ofNullable(peers.get(peerId));
+        }
     }
 
     @Override
     public void remove(String peerId) {
-        Peer removed;
-        synchronized (peers) { removed = peers.remove(peerId); }
-        if (removed != null) notifyListeners(new PeerDirectoryEvent(PEER_REMOVED, removed));
+        boolean shouldDispatch = false;
+
+        synchronized (lock) {
+            Peer removed = peers.remove(peerId);
+
+            if (removed != null) {
+                shouldDispatch = enqueueEvent(new PeerDirectoryEvent(
+                        PeerDirectoryEvent.Type.PEER_REMOVED, removed));
+            }
+        }
+
+        if (shouldDispatch) {
+            drainEvents();
+        }
     }
 
     @Override
     public List<Peer> snapshot() {
-        synchronized (peers) {
-            return peers.values().stream().sorted(java.util.Comparator.comparing(Peer::deviceName)
-                    .thenComparing(Peer::peerId)).toList();
+        synchronized (lock) {
+            return peers.values()
+                    .stream()
+                    .sorted(Comparator.comparing(Peer::deviceName))
+                    .toList();
         }
     }
 
     @Override
     public int markStaleOffline(Duration timeout, Instant now) {
-        Objects.requireNonNull(timeout, "timeout");
-        Objects.requireNonNull(now, "now");
-        if (timeout.isNegative()) throw new IllegalArgumentException("timeout must not be negative");
-        List<PeerDirectoryEvent> events = new ArrayList<>();
-        synchronized (peers) {
-            for (Peer p : peers.values()) {
-                if (!p.isManual() && p.status() == PeerStatus.ONLINE && p.lastSeen().plus(timeout).isBefore(now)) {
-                    Peer offline = p.withStatus(PeerStatus.OFFLINE);
-                    peers.put(p.peerId(), offline);
-                    events.add(new PeerDirectoryEvent(PEER_OFFLINE, offline));
+        Objects.requireNonNull(timeout);
+        Objects.requireNonNull(now);
+
+        int changed = 0;
+        boolean shouldDispatch = false;
+
+        synchronized (lock) {
+            for (Map.Entry<String, Peer> entry : peers.entrySet()) {
+                Peer peer = entry.getValue();
+
+                // Manual peers stay online until explicitly removed.
+                if (peer.peerId().startsWith("manual-")) {
+                    continue;
+                }
+
+                boolean stale = peer.lastSeen()
+                        .plus(timeout)
+                        .isBefore(now);
+
+                if (stale && peer.status() == PeerStatus.ONLINE) {
+                    Peer offlinePeer = peer.withStatus(PeerStatus.OFFLINE);
+
+                    entry.setValue(offlinePeer);
+
+                    boolean startDispatch = enqueueEvent(
+                            new PeerDirectoryEvent(
+                                    PeerDirectoryEvent.Type.PEER_OFFLINE,
+                                    offlinePeer));
+
+                    shouldDispatch |= startDispatch;
+                    changed++;
                 }
             }
         }
-        events.forEach(this::notifyListeners);
-        return events.size();
+
+        if (shouldDispatch) {
+            drainEvents();
+        }
+
+        return changed;
     }
 
-    @Override public void addListener(PeerDirectoryListener listener) { listeners.addIfAbsent(Objects.requireNonNull(listener)); }
-    @Override public void removeListener(PeerDirectoryListener listener) { listeners.remove(listener); }
+    // Must be called while holding lock.
+    private boolean enqueueEvent(PeerDirectoryEvent event) {
+        pendingEvents.add(event);
+
+        if (!dispatchingEvents) {
+            dispatchingEvents = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void drainEvents() {
+        while (true) {
+            PeerDirectoryEvent event;
+
+            synchronized (lock) {
+                event = pendingEvents.poll();
+
+                if (event == null) {
+                    dispatchingEvents = false;
+                    return;
+                }
+            }
+
+            notifyListeners(event);
+        }
+    }
 
     private void notifyListeners(PeerDirectoryEvent event) {
         for (PeerDirectoryListener listener : listeners) {
-            try { listener.onPeerChanged(event); }
-            catch (RuntimeException failure) { LOG.log(System.Logger.Level.WARNING, "Peer listener failed", failure); }
+            try {
+                listener.onPeerDirectoryChanged(event);
+            } catch (RuntimeException exception) {
+                LOGGER.log(
+                        Level.WARNING,
+                        "Peer directory listener failed",
+                        exception);
+            }
         }
     }
 }
