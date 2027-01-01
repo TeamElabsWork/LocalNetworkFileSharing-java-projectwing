@@ -6,6 +6,7 @@ import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.PeerDirectoryListener;
 import javafx.application.Platform;
 import javafx.collections.ObservableList;
+import javafx.concurrent.Service;
 import javafx.concurrent.Task;
 import javafx.css.PseudoClass;
 import javafx.event.ActionEvent;
@@ -24,6 +25,7 @@ import javafx.scene.layout.VBox;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Displays directory changes on the JavaFX thread and keeps selection by peer ID. */
@@ -36,8 +38,8 @@ final class DeviceController {
     private final PeerDirectoryListener listener = event -> queueRefresh();
     private boolean stopped;
     private boolean dirty;
-    private Task<List<Peer>> loading;
-    private Task<Void> adding;
+    private Service<List<Peer>> loading;
+    private Service<Void> adding;
 
     DeviceController(PeerDirectory directory, int defaultPort) {
         this.directory = Objects.requireNonNull(directory);
@@ -75,15 +77,24 @@ final class DeviceController {
                 dirty = true;
                 return;
             }
-            loading = new Task<>() {
-                @Override protected List<Peer> call() {
-                    return List.copyOf(directory.snapshot());
-                }
-            };
+            loading = worker(() -> List.copyOf(directory.snapshot()));
             loading.setOnSucceeded(event -> finishRefresh(loading.getValue()));
             loading.setOnFailed(event -> finishRefresh(null));
-            Thread.startVirtualThread(loading);
+            loading.start();
         });
+    }
+
+    // Use the same JavaFX-managed worker lifecycle as the dashboard.
+    private static <T> Service<T> worker(Callable<T> operation) {
+        return new Service<>() {
+            @Override protected Task<T> createTask() {
+                return new Task<>() {
+                    @Override protected T call() throws Exception {
+                        return operation.call();
+                    }
+                };
+            }
+        };
     }
 
     private void finishRefresh(List<Peer> current) {
@@ -157,13 +168,11 @@ final class DeviceController {
             error.setText("");
             submit.setDisable(true);
             form.setDisable(true);
-            adding = new Task<>() {
-                @Override protected Void call() {
-                    Peer peer = manualPeer(host, number, display, directory.snapshot());
-                    if (!isCancelled()) directory.upsert(peer);
-                    return null;
-                }
-            };
+            adding = worker(() -> {
+                Peer peer = manualPeer(host, number, display, directory.snapshot());
+                if (!Thread.currentThread().isInterrupted()) directory.upsert(peer);
+                return null;
+            });
             adding.setOnSucceeded(done -> {
                 adding = null;
                 dialog.close();
@@ -176,7 +185,7 @@ final class DeviceController {
                 error.setText(failure instanceof IllegalArgumentException
                         ? failure.getMessage() : "Could not add device. Try again.");
             });
-            Thread.startVirtualThread(adding);
+            adding.start();
         });
         dialog.setOnHidden(event -> {
             if (adding != null) {
