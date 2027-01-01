@@ -10,6 +10,9 @@ import java.util.concurrent.*;
 /**
  * Throughput benchmark (#49). Not part of the Maven build. Standalone copy of the upload/download loop.
  *
+ * <p>SHA-256 is computed on both sides only to measure its CPU cost. The digests are not exchanged or
+ * compared, so this does not verify file integrity.
+ *
  * <pre>
  *   java TransferBenchmark.java loopback [sizeMiB]
  *   java TransferBenchmark.java server                  (receiving machine)
