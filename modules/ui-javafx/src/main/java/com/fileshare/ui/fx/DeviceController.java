@@ -5,6 +5,8 @@ import com.fileshare.contracts.model.PeerStatus;
 import com.fileshare.contracts.port.PeerDirectory;
 import com.fileshare.contracts.port.PeerDirectoryListener;
 import javafx.application.Platform;
+import javafx.collections.ObservableList;
+import javafx.concurrent.Task;
 import javafx.css.PseudoClass;
 import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
@@ -23,7 +25,6 @@ import javafx.scene.layout.VBox;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /** Displays directory changes on the JavaFX thread and keeps selection by peer ID. */
 final class DeviceController {
@@ -33,7 +34,10 @@ final class DeviceController {
     private final ListView<Peer> list = new ListView<>();
     private final AtomicBoolean refreshQueued = new AtomicBoolean();
     private final PeerDirectoryListener listener = event -> queueRefresh();
-    private volatile boolean stopped;
+    private boolean stopped;
+    private boolean dirty;
+    private Task<List<Peer>> loading;
+    private Task<Void> adding;
 
     DeviceController(PeerDirectory directory, int defaultPort) {
         this.directory = Objects.requireNonNull(directory);
@@ -61,22 +65,53 @@ final class DeviceController {
         return content;
     }
 
+    // Only the queue flag is shared with discovery threads. Other state belongs to JavaFX.
     private void queueRefresh() {
-        if (stopped || !refreshQueued.compareAndSet(false, true)) return;
+        if (!refreshQueued.compareAndSet(false, true)) return;
         Platform.runLater(() -> {
             refreshQueued.set(false);
             if (stopped) return;
-            Peer selected = list.getSelectionModel().getSelectedItem();
-            List<Peer> current = directory.snapshot();
-            // Last-seen refreshes do not change what the list displays.
-            if (sameDisplay(list.getItems(), current)) return;
-            list.getItems().setAll(current);
-            if (selected != null) {
-                current.stream().filter(peer -> peer.peerId().equals(selected.peerId())).findFirst()
-                        .ifPresentOrElse(peer -> list.getSelectionModel().select(peer),
-                                () -> list.getSelectionModel().clearSelection());
+            if (loading != null) {
+                dirty = true;
+                return;
             }
+            loading = new Task<>() {
+                @Override protected List<Peer> call() {
+                    return List.copyOf(directory.snapshot());
+                }
+            };
+            loading.setOnSucceeded(event -> finishRefresh(loading.getValue()));
+            loading.setOnFailed(event -> finishRefresh(null));
+            Thread.startVirtualThread(loading);
         });
+    }
+
+    private void finishRefresh(List<Peer> current) {
+        loading = null;
+        if (stopped) return;
+        if (current == null) {
+            list.setPlaceholder(new Label("Could not load devices"));
+        } else {
+            list.setPlaceholder(new Label("No devices discovered yet"));
+            Peer selected = list.getSelectionModel().getSelectedItem();
+            int index = reconcile(list.getItems(), current, selected);
+            if (index < 0) list.getSelectionModel().clearSelection();
+            else list.getSelectionModel().clearAndSelect(index);
+        }
+        if (dirty) {
+            dirty = false;
+            queueRefresh();
+        }
+    }
+
+    static int reconcile(ObservableList<Peer> items, List<Peer> current, Peer selected) {
+        if (!sameDisplay(items, current)) items.setAll(current);
+        if (selected != null) {
+            for (int i = 0; i < items.size(); i++) {
+                if (items.get(i).peerId().equals(selected.peerId())) return i;
+            }
+        }
+        return -1;
     }
 
     private static boolean sameDisplay(List<Peer> left, List<Peer> right) {
@@ -89,7 +124,7 @@ final class DeviceController {
     }
 
     private void showManualDialog(Button owner) {
-        Dialog<Peer> dialog = new Dialog<>();
+        Dialog<Void> dialog = new Dialog<>();
         dialog.initOwner(owner.getScene().getWindow());
         dialog.setTitle("Add peer manually");
         dialog.setHeaderText("Enter the device IP address and TCP port");
@@ -112,29 +147,62 @@ final class DeviceController {
         dialog.getDialogPane().setContent(form);
         ButtonType addType = new ButtonType("Add", ButtonBar.ButtonData.OK_DONE);
         dialog.getDialogPane().getButtonTypes().addAll(addType, ButtonType.CANCEL);
-        AtomicReference<Peer> result = new AtomicReference<>();
-        dialog.getDialogPane().lookupButton(addType).addEventFilter(ActionEvent.ACTION, event -> {
-            try {
-                int number;
-                try { number = Integer.parseInt(port.getText().trim()); }
-                catch (NumberFormatException invalid) { throw new IllegalArgumentException("Enter a valid TCP port."); }
-                Peer peer = Peer.manual(address.getText(), number, name.getText());
-                boolean exists = directory.snapshot().stream().anyMatch(existing ->
-                        existing.address().equals(peer.address()) && existing.tcpPort() == peer.tcpPort());
-                if (exists) throw new IllegalArgumentException("This address and port are already in the list.");
-                result.set(peer);
-            } catch (IllegalArgumentException invalid) {
-                error.setText(invalid.getMessage());
-                event.consume();
+        Button submit = (Button) dialog.getDialogPane().lookupButton(addType);
+        submit.addEventFilter(ActionEvent.ACTION, event -> {
+            event.consume();
+            if (adding != null || stopped) return;
+            String host = address.getText().trim();
+            String number = port.getText().trim();
+            String display = name.getText().trim();
+            error.setText("");
+            submit.setDisable(true);
+            form.setDisable(true);
+            adding = new Task<>() {
+                @Override protected Void call() {
+                    Peer peer = manualPeer(host, number, display, directory.snapshot());
+                    if (!isCancelled()) directory.upsert(peer);
+                    return null;
+                }
+            };
+            adding.setOnSucceeded(done -> {
+                adding = null;
+                dialog.close();
+            });
+            adding.setOnFailed(done -> {
+                Throwable failure = adding.getException();
+                adding = null;
+                submit.setDisable(false);
+                form.setDisable(false);
+                error.setText(failure instanceof IllegalArgumentException
+                        ? failure.getMessage() : "Could not add device. Try again.");
+            });
+            Thread.startVirtualThread(adding);
+        });
+        dialog.setOnHidden(event -> {
+            if (adding != null) {
+                adding.cancel();
+                adding = null;
             }
         });
-        dialog.setResultConverter(button -> button == addType ? result.get() : null);
-        dialog.showAndWait().ifPresent(directory::upsert);
+        dialog.showAndWait();
+    }
+
+    static Peer manualPeer(String host, String port, String name, List<Peer> existing) {
+        if (!port.matches("[0-9]{1,5}")) {
+            throw new IllegalArgumentException("Enter a TCP port between 1 and 65535.");
+        }
+        Peer peer = Peer.manual(host, Integer.parseInt(port), name.isBlank() ? host : name);
+        if (existing.stream().anyMatch(p -> p.address().equals(peer.address()) && p.tcpPort() == peer.tcpPort())) {
+            throw new IllegalArgumentException("This address and port are already in the list.");
+        }
+        return peer;
     }
 
     void stop() {
         stopped = true;
         directory.removeListener(listener);
+        if (loading != null) loading.cancel();
+        if (adding != null) adding.cancel();
     }
 
     int count() { return list.getItems().size(); }
