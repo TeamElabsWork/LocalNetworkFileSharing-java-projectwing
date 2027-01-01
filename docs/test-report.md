@@ -53,7 +53,7 @@ Default chunk size: `65,536` bytes (`AppConfig.DEFAULT_BUFFER_SIZE`).
 | Receiver disk full | `NetworkTransferEngineTest.rejectsRequestWhenUsableSpaceIsInsufficientBeforeAnyBytesAreSent` (`allowsRequestWhenUsableSpaceExactlyMatchesFileSize`) | Transfer (injected `FreeSpaceSupplier`) | PASS (`modules/transfer` in `mvn -B verify`) | Tested with an injected supplier rather than filling a real disk. See known limitations. |
 | Cancel — early stage (awaiting approval) | `EdgeCaseIntegrationTest.cancelsAtEarlyStageWhileAwaitingApproval` | App loopback | PASS | Framed `CANCEL` before `TRANSFER_ACCEPT`; both sides transitioned to `CANCELLED`. |
 | Cancel — middle stage (raw transfer) | `PipelineIntegrationTest.cancellationReachesReceiver` | App loopback | PASS | Sender `CANCELLED`, receiver `FAILED`, `.part` and ownership files removed. |
-| Cancel — late stage (near completion) | `EdgeCaseIntegrationTest.cancelsAtLateStageNearCompletion` | App loopback (TCP proxy) | PASS | Held after 448 KiB of 512 KiB (`>= 75%` received), cancelled sender; receiver `FAILED` with full cleanup. |
+| Cancel — late stage (near completion) | `EdgeCaseIntegrationTest.cancelsAtLateStageNearCompletion` | App loopback (TCP proxy) | PASS | Held after 50 MiB of 64 MiB (`>= 75%` received), cancelled sender and released proxy without forcing a drop; receiver `FAILED` with full cleanup. |
 | Post-offer file modification | `PipelineIntegrationTest.failsWhenFileChangesAfterTransferOffer` | App loopback | PASS | Source modified after offer; transfer failed and no file was published. |
 | Concurrent transfers | `PipelineIntegrationTest.completesTwoConcurrentTransfers` | App loopback | PASS | Both files transferred and verified simultaneously. |
 
