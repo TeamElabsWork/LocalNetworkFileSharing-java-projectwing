@@ -2,7 +2,19 @@ package com.fileshare.contracts.port;
 
 import com.fileshare.contracts.model.Peer;
 
-/** A change to a peer in the directory. */
+import java.util.Objects;
+
 public record PeerDirectoryEvent(Type type, Peer peer) {
-    public enum Type { PEER_ADDED, PEER_UPDATED, PEER_OFFLINE, PEER_REMOVED }
+
+    public PeerDirectoryEvent {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(peer, "peer");
+    }
+
+    public enum Type {
+        PEER_ADDED,
+        PEER_UPDATED,
+        PEER_OFFLINE,
+        PEER_REMOVED
+    }
 }
