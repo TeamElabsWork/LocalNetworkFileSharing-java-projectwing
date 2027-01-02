@@ -31,3 +31,13 @@ Select an online peer and click **Send file...**. Cancelling the chooser has no 
 The transfers panel shows preparation immediately. A JavaFX service rechecks the peer and calls
 `TransferEngine.send` off the UI thread. The network engine handles hashing and connecting on
 its existing workers. Closing the dashboard cancels pending preparation and removes its listener.
+
+## Incoming requests
+
+The dashboard shows one incoming file at a time. Review the sender IP, file name and size,
+then accept the configured download folder, browse for another folder, or reject the request.
+The displayed peer name is a directory hint based on the IP address.
+
+The 50-second deadline includes queue time and folder validation. Closing the prompt declines
+that file. Closing the dashboard rejects all pending requests. A worker checks the destination
+and creates the configured default directory if necessary.

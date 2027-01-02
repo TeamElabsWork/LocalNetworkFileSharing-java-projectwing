@@ -1,6 +1,8 @@
 package com.fileshare.ui.fx;
 
+import com.fileshare.contracts.port.ApprovalDecision;
 import com.fileshare.contracts.port.UiServices;
+import javafx.animation.PauseTransition;
 import com.fileshare.contracts.model.Peer;
 import com.fileshare.contracts.model.TransferSession;
 import javafx.concurrent.ScheduledService;
@@ -37,6 +39,8 @@ public class MainController {
     private final UiServices services;
     private final DeviceController devices;
     private final SendFileController sender;
+    private final IncomingRequestController incoming;
+    private final PauseTransition notice = new PauseTransition(Duration.seconds(8));
     private final ObservableList<String> transfers = FXCollections.observableArrayList();
     private final Label status = new Label();
     private final Label address = new Label("IPv4  Checking…");
@@ -55,6 +59,12 @@ public class MainController {
 
     public MainController(UiServices services) {
         this.services = services;
+        incoming = new IncomingRequestController(services,
+                () -> status.getScene() == null ? null : status.getScene().getWindow(),
+                message -> {
+                    status.setText(message);
+                    notice.playFromStart();
+                });
         sender = new SendFileController(services, refresh::restart);
         devices = new DeviceController(services.peers(), services.config().tcpPort());
     }
@@ -73,11 +83,16 @@ public class MainController {
         refresh.setMaximumCumulativePeriod(Duration.seconds(10));
         refresh.setOnSucceeded(event -> display(refresh.getValue()));
         refresh.setOnFailed(event -> status.setText("Refresh failed · Retrying…"));
+        services.engine().setIncomingRequestHandler(incoming);
         refresh.start();
         return dashboard;
     }
 
     public void stop() {
+        incoming.close();
+        notice.stop();
+        services.engine().setIncomingRequestHandler((file, sender) ->
+                ApprovalDecision.reject("Application window is closed."));
         refresh.setOnSucceeded(null);
         refresh.setOnFailed(null);
         refresh.cancel();
@@ -91,7 +106,9 @@ public class MainController {
         address.setText(addressLabel(snapshot.addresses()));
         interfaces.setText(String.join("\n", snapshot.addresses()));
         address.setTooltip(snapshot.addresses().isEmpty() ? null : interfaces);
-        status.setText(devices.count() + " devices   ·   " + transfers.size() + " active transfers");
+        if (notice.getStatus() != javafx.animation.Animation.Status.RUNNING) {
+            status.setText(devices.count() + " devices   ·   " + transfers.size() + " active transfers");
+        }
     }
 
     private Parent createHeader() {
