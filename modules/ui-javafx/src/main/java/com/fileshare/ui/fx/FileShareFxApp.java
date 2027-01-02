@@ -1,3 +1,4 @@
+
 package com.fileshare.ui.fx;
 
 import javafx.application.Application;
@@ -6,46 +7,88 @@ import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.stage.Stage;
 
-/** JavaFX entry point. Builds the main window from the {@code UiServices} given to {@link FxLauncher}. */
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
+/**
+ * JavaFX entry point.
+ * Builds the main window using the supplied UiServices.
+ */
 public class FileShareFxApp extends Application {
-    private MainController controller;
+
+    private MainController main;
 
     @Override
     public void start(Stage stage) {
+        Platform.setImplicitExit(true);
+
         Throwable startupError = FxLauncher.startupError();
+
         if (startupError != null) {
-            Alert alert = new Alert(Alert.AlertType.ERROR);
-            alert.setTitle("Startup failed");
-            alert.setHeaderText("Local Network File Sharing could not start");
-            alert.setContentText(startupMessage(startupError));
-            alert.showAndWait();
-            Platform.exit();
+            try {
+                Alert alert = new Alert(Alert.AlertType.ERROR);
+
+                alert.setTitle("Startup failed");
+                alert.setHeaderText(
+                    "Local Network File Sharing could not start"
+                );
+                alert.setContentText(startupMessage(startupError));
+
+                alert.showAndWait();
+            } finally {
+                Platform.exit();
+            }
+
             return;
         }
 
-        controller = new MainController(FxLauncher.services());
+        main = new MainController(FxLauncher.services());
+
         stage.setTitle("Local Network File Sharing");
+        Scene scene = new Scene(main.createView(), 900, 600);
+        scene.getStylesheets().add(FileShareFxApp.class.getResource("main.css").toExternalForm());
         stage.setMinWidth(720);
         stage.setMinHeight(480);
-        Scene scene = new Scene(controller.createView(), 900, 600);
-        scene.getStylesheets().add(FileShareFxApp.class.getResource("main.css").toExternalForm());
         stage.setScene(scene);
         stage.show();
     }
 
     @Override
     public void stop() {
-        if (controller != null) {
-            controller.stop();
+        if (main != null) {
+            main.stop();
         }
     }
 
-    private static String startupMessage(Throwable error) {
+    static String startupMessage(Throwable error) {
+        Set<Throwable> visited = Collections.newSetFromMap(
+            new IdentityHashMap<>()
+        );
+
         Throwable cause = error;
-        while (cause.getCause() != null && cause.getCause() != cause) {
+        visited.add(cause);
+
+        String message = error.getMessage();
+
+        while (cause.getCause() != null
+                && visited.add(cause.getCause())) {
+
             cause = cause.getCause();
+
+            String detail = cause.getMessage();
+
+            if (detail != null && !detail.isBlank()) {
+                if (message == null || message.isBlank()) {
+                    message = detail;
+                } else if (!message.contains(detail)) {
+                    message += "\n" + detail;
+                }
+            }
         }
-        String message = cause.getMessage();
-        return message == null || message.isBlank() ? cause.getClass().getSimpleName() : message;
+
+        return message == null || message.isBlank()
+            ? cause.getClass().getSimpleName()
+            : message;
     }
 }
